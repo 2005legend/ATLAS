@@ -16,7 +16,9 @@ Each of these cost real time in this build.
 | The model writes its own tests, they fail, it loops on correct code | Weak model, no stop rule | SOUL "stop and ask" rule plus `max_turns`; grade with hidden tests, not the model's |
 | Bot never shows buttons when stuck | `clarify` was in the disabled toolsets | Remove it from `agent.disabled_toolsets` |
 | `gpt-oss-120b` works in a tiny test, fails in Hermes with 413 | Groq's free tier caps tokens per request below Hermes's ~10–20K prompt | Test candidate models with a realistic prompt size |
-| freellmapi `auto:smart` sometimes lands on 3B/8B models | Free tiers run out during the day | A named freellmapi chain with only proven models, or a paid key as one provider |
+| The bot seems dumb in basic conversation | With `auto:smart` the ~22K-token Hermes prompt only fits models with big token-per-minute limits, often a coding model or a 3B–8B model | A named `auto:chat` chain (Gemini Flash first, Mistral as overflow); see docs/04. Check `requests.served_model` in freellmapi's DB to see who answered |
+| Replies take 2–3 minutes when it's busy | Hermes retries a rate-limited chain twice (30 s, 60 s), then waits on a slow local fallback | `agent.api_max_retries 1` and `fallback_providers []`; the bot then says "Limit resets at HH:MM" within seconds |
+| Gemini models answer `503 high demand` | Google's free tier is overloaded at times | Keep routing on `balanced` so the router demotes them; several Flash versions in the chain |
 | Docker build fails resolving `deb.debian.org` | Tailscale MagicDNS (100.100.100.100) isn't reachable from containers | `/etc/docker/daemon.json` with `"dns": ["1.1.1.1","8.8.8.8"]` |
 | freellmapi doesn't start after reboot | Docker started before the Tailscale IP existed | `docker-wait-tailscale.conf` drop-in |
 | Firewall config wipes Docker's rules | Debian's default `/etc/nftables.conf` begins with `flush ruleset` | Only touch your own table (`table … / delete table … / table … { }`) |

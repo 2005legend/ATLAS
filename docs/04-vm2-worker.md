@@ -111,17 +111,49 @@ hermes config set mcp_servers.dsh.args '["/data/hermes/mcp/dsh_mcp.py"]'
 hermes config set mcp_servers.dsh.env.DSH_BRIDGE_URL http://VM2_TAILSCALE_IP:8000
 ```
 
-Then make freellmapi Hermes's main model, with the laptop and VM 2 models as fallbacks. Save the unified key on
-VM 1 first: `read -rp 'freellmapi key: ' K && printf 'FREELLMAPI_API_KEY=%s\n' "$K" >> /data/hermes/.env && unset K`.
+Then make freellmapi Hermes's main model. Save the unified key on VM 1 first:
+`read -rp 'freellmapi key: ' K && printf 'FREELLMAPI_API_KEY=%s\n' "$K" >> /data/hermes/.env && unset K`.
+
+### A chat-only model list (`auto:chat`)
+
+Don't point Hermes at `auto:smart`. Every Hermes turn sends about 22K tokens (instructions plus ~50 tool
+definitions), and free tiers limit tokens per minute: Groq's gpt-oss-120b allows 8K, so it can never take a chat
+turn. With `auto:smart` the router ends up on whatever fits, which in this build was a coding model a third of the
+time and 3B–8B models a quarter of the time. In basic conversation that reads as "the bot is dumb".
+
+In the freellmapi dashboard, add a free Google AI Studio key (no card), then create a named chain `chat` on the
+Fallback page, starting empty, with only models that accept a 22K prompt and talk well, best first:
+
+1. Gemini Flash models (each has its own ~20 requests/day, so several of them add up). Skip any that answer
+   Hermes with `400 invalid argument`.
+2. A strong OpenRouter free model if you have one (e.g. a frontier preview with 50 requests/day).
+3. Mistral as overflow: ministral-14b, then mistral-code. Leave out the 3B/8B models.
+
+Keep the routing strategy on `balanced`, so models that keep failing (Google's free tier often answers `503 high
+demand`) are demoted.
 
 ```bash
 hermes config set model.base_url http://VM2_TAILSCALE_IP:3001/v1
-hermes config set model.default auto:smart
+hermes config set model.default auto:chat
 hermes config unset model.api_key
 hermes config set model.key_env FREELLMAPI_API_KEY
-hermes config set fallback_providers '[{"provider":"custom","model":"qwen3.5-4b-64k","base_url":"http://LAPTOP_TAILSCALE_IP:11434/v1","api_key":"ollama"},{"provider":"custom","model":"qwen3.5-4b-64k","base_url":"http://VM2_TAILSCALE_IP:11434/v1","api_key":"ollama"}]'
+hermes config set agent.api_max_retries 1     # freellmapi already fails over across the chain
+hermes config set fallback_providers '[]'      # fail fast; see below
 systemctl --user restart HERMES_GATEWAY_UNIT
 ```
+
+**Fail fast or fall back?** When every model in the chain is rate-limited, Hermes can either answer at once with
+"Limit resets at HH:MM" (above), or fall back to a local 4B model. In this build the local fallback plus Hermes's
+default 3 retries (30 s, then 60 s) made a busy moment take 2–3 minutes for a weak answer, so it was switched off.
+To use the local models instead:
+
+```bash
+hermes config set agent.api_max_retries 3
+hermes config set fallback_providers '[{"provider":"custom","model":"qwen3.5-4b-64k","base_url":"http://LAPTOP_TAILSCALE_IP:11434/v1","api_key":"ollama"},{"provider":"custom","model":"qwen3.5-4b-64k","base_url":"http://VM2_TAILSCALE_IP:11434/v1","api_key":"ollama"}]'
+```
+
+Measured with 20 chat messages: answers clearly better than before (warm, specific, naming real tasks), median
+about 30 s because of Google's 503s; roughly 35–40 good replies a day fit in the free Gemini quota.
 
 **Check:** `hermes mcp test dsh` finds 8 tools. In Telegram: "Use DSH to write a prime checker with pytest tests
 and run them." It reports a task id and the test output within a minute or so.

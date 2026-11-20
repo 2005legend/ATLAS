@@ -78,6 +78,14 @@ These are from this build, not claims:
   per setting: 6.3/12 with most tools off, 8.0/12 after enabling the right toolsets. Single runs swing by ±2.
   With all 50 assistant tools always visible (about 22K prompt tokens per call) it scored 8.3/12 over 3 runs,
   so adding the v2 features didn't measurably hurt general ability.
+- Which model really answers: over two weeks, freellmapi's `auto:smart` served the bot from a coding model 33% of
+  the time and 3B–8B models 24% of the time, because the ~22K-token prompt only fits providers with big
+  token-per-minute limits. A curated `auto:chat` chain (Gemini Flash first) fixed the "dumb in conversation"
+  feeling (docs/04).
+- A tiny local tool-calling model (Cactus Needle 3, 35 MB) as a fast router in front of Hermes, on 300
+  hand-written commands: about 175 ms per command, but its confidence didn't separate right from wrong. It reached
+  zero wrong actions only at a threshold where it handled 7 of 175 simple commands, so it wasn't adopted
+  (`benchmarks/needle/`).
 - A Telegram reminder created at 12:37 for "in 3 minutes" arrived at 12:40.
 
 ## Honest limits

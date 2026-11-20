@@ -241,11 +241,12 @@ read -rp 'freellmapi key: ' K && printf 'FREELLMAPI_API_KEY=%s\n' "$K" >> /data/
 . ~/ATLAS/my.env
 hermes config set model.provider custom
 hermes config set model.base_url "http://$VM2_TAILSCALE_IP:3001/v1"
-hermes config set model.default auto:smart
+hermes config set model.default auto:chat      # (you) create the "chat" chain in the freellmapi dashboard first: docs/04
 hermes config unset model.api_key 2>/dev/null
 hermes config set model.key_env FREELLMAPI_API_KEY
 hermes config set model.context_length 65536
-hermes config set fallback_providers "[{\"provider\":\"custom\",\"model\":\"qwen3.5-4b-64k\",\"base_url\":\"http://$LAPTOP_TAILSCALE_IP:11434/v1\",\"api_key\":\"ollama\"},{\"provider\":\"custom\",\"model\":\"qwen3.5-4b-64k\",\"base_url\":\"http://$VM2_TAILSCALE_IP:11434/v1\",\"api_key\":\"ollama\"}]"
+hermes config set agent.api_max_retries 1
+hermes config set fallback_providers '[]'      # fail fast; docs/04 shows how to keep local 4B fallbacks instead
 ```
 
 Check: `hermes doctor` passes, `hermes mcp test dsh` finds 8 tools.
