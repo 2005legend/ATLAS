@@ -26,6 +26,7 @@ from typing import Literal
 from fastapi import Depends, FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field, field_validator
 
+import jobs  # M2: engineering scheduler
 import store  # M2: additive schema, shared slots, job events
 
 ROOT = Path(os.environ.get("DSH_BRIDGE_ROOT", "/data/dsh"))
@@ -87,20 +88,23 @@ def init_db() -> None:
                 started_at REAL,
                 finished_at REAL)"""
         )
-        # Recovery: anything left running by a previous process is interrupted, never re-run.
-        for (tid,) in c.execute("SELECT task_id FROM tasks WHERE status='running'").fetchall():
-            ctl("stop", tid)
-        c.execute(
-            "UPDATE tasks SET status='interrupted', finished_at=?, "
-            "error='bridge restarted while task was running; not re-run automatically' "
-            "WHERE status='running'",
-            (time.time(),),
-        )
     m2 = store.connect(DB_PATH)
     try:
         store.init_schema(m2)  # idempotent; no-op once migrate_m2.py --apply has run
     finally:
         m2.close()
+    with _db_lock, db() as c:
+        # Recovery: any legacy task left running/starting by a previous process is interrupted, never re-run.
+        # Engineering jobs are reconciled by the scheduler (jobs.Scheduler.reconcile_startup), which also snapshots.
+        for (tid,) in c.execute("SELECT task_id FROM tasks WHERE status IN ('running','starting') "
+                                "AND kind='legacy'").fetchall():
+            ctl("stop", tid)
+        c.execute(
+            "UPDATE tasks SET status='interrupted', finished_at=?, "
+            "error='bridge restarted while task was running; not re-run automatically' "
+            "WHERE status IN ('running','starting') AND kind='legacy'",
+            (time.time(),),
+        )
 
 
 def update(task_id: str, **fields) -> None:
@@ -111,7 +115,7 @@ def update(task_id: str, **fields) -> None:
 
 def get_row(task_id: str) -> sqlite3.Row:
     with db() as c:
-        row = c.execute("SELECT * FROM tasks WHERE task_id=?", (task_id,)).fetchone()
+        row = c.execute("SELECT * FROM tasks WHERE task_id=? AND kind='legacy'", (task_id,)).fetchone()
     if row is None:
         raise HTTPException(404, "task not found")
     return row
@@ -273,11 +277,16 @@ def run_task(row: sqlite3.Row) -> None:
 
 
 def worker() -> None:
+    """Legacy worker. Takes only the globally OLDEST queued job, and only if it is a legacy job and
+    store.claim_slot (the single slot authority, shared with the engineering scheduler) grants a slot."""
+    sconn = store.connect(DB_PATH)
     while True:
-        with db() as c:
-            row = c.execute("SELECT * FROM tasks WHERE status='queued' ORDER BY created_at LIMIT 1").fetchone()
+        row = store.next_queued(sconn)
         if row is None:
             time.sleep(2)
+            continue
+        if row["kind"] != "legacy" or not store.claim_slot(sconn, row["task_id"]):
+            time.sleep(1)  # an engineering job is at the head, or both slots are busy: wait, never skip ahead
             continue
         try:
             run_task(row)
@@ -287,14 +296,18 @@ def worker() -> None:
 
 # ---------- routes ----------
 app = FastAPI(title="DSH delegation bridge", version="1.0")
+SCHED = jobs.Scheduler(ROOT, DB_PATH, lambda *a, **k: ctl(*a, **k))  # late-bound ctl: tests can monkeypatch it
 
 
 @app.on_event("startup")
 def _startup() -> None:
-    for d in (RESULTS, LOGS):
+    for d in (RESULTS, LOGS, ROOT / "inbox", ROOT / "workspaces", ROOT / "snapshots", ROOT / "jobs"):
         d.mkdir(parents=True, exist_ok=True)
     init_db()
     threading.Thread(target=worker, daemon=True, name="dsh-worker").start()
+    SCHED.reconcile_startup()
+    if os.environ.get("BRIDGE_SCHEDULER", "1") != "0":  # tests drive tick_once() themselves
+        SCHED.start()
 
 
 @app.get("/health")
@@ -309,10 +322,10 @@ def health() -> dict:
             freellmapi = "ok" if r.status == 200 else f"http {r.status}"
     except Exception as e:
         freellmapi = f"unreachable: {e.__class__.__name__}"
-    with db() as c:
-        counts = dict(c.execute("SELECT status, COUNT(*) FROM tasks GROUP BY status").fetchall())
+    with db() as c:  # `tasks` keeps its legacy meaning: legacy jobs only
+        counts = dict(c.execute("SELECT status, COUNT(*) FROM tasks WHERE kind='legacy' GROUP BY status").fetchall())
     return {"bridge": "ok", "ollama": ollama, "freellmapi": freellmapi, "dsh": Path(DSH_BIN).exists(),
-            "tasks": counts}
+            "tasks": counts, **SCHED.health()}
 
 
 @app.post("/tasks", status_code=201, dependencies=[Depends(auth)])

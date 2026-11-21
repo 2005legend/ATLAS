@@ -15,6 +15,7 @@ for d in ("bridge", "inbox", "jobs", "workspaces", "snapshots", "results", "logs
     (_ROOT / d).mkdir(parents=True, exist_ok=True)
 (_ROOT / "bridge" / "token").write_text("test-token\n")
 os.environ["DSH_BRIDGE_ROOT"] = str(_ROOT)          # must be set before the bridge is imported
+os.environ["BRIDGE_SCHEDULER"] = "0"                           # tests call Scheduler.tick_once() themselves
 os.environ.setdefault("OLLAMA_URL", "http://127.0.0.1:9")      # unreachable: health reports it, quickly
 os.environ.setdefault("FREELLMAPI_URL", "http://127.0.0.1:9")
 sys.path.insert(0, str(BRIDGE_DIR))
