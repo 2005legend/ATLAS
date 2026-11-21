@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import hashlib
 import re
+import subprocess
+import time
 from pathlib import Path
 from typing import Callable
 
@@ -14,11 +16,14 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field, field_validator
 
+import diffs
 import jobs
 import logs
 import workspaces
 
-REF = re.compile(r"^(?!-)(?!.*\.\.)(?!.*//)[A-Za-z0-9._/\-]{1,200}(?<![./])$")
+READ_TIMEOUT_S = 20
+MAX_FILE_BYTES = 200_000
+REF =re.compile(r"^(?!-)(?!.*\.\.)(?!.*//)[A-Za-z0-9._/\-]{1,200}(?<![./])$")
 SHA = re.compile(r"^[0-9a-f]{7,40}$")
 MAX_ARTIFACT = 200 * 1024 * 1024
 ARTIFACTS = {"patch": ("changes.diff", "text/x-diff"), "untracked": ("untracked.tar", "application/x-tar"),
@@ -119,6 +124,59 @@ def build_router(sched: jobs.Scheduler, auth: Callable, root: Path, ctl_fn: Call
         existing(job_id)
         rc, data = workspaces.run_json(ctl_fn, "workspace-verify", job_id)
         return {"job_id": job_id, "exit_code": rc, **data}
+
+    @router.get("/jobs/{job_id}/diff")
+    def job_diff(job_id: str, include_untracked: int = Query(0, ge=0, le=1)) -> dict:
+        existing(job_id)
+        args = ["diff-json", job_id] + (["--untracked"] if include_untracked else [])
+        for attempt in (0, 1):  # a transient index lock is retried once, then reported honestly
+            rc, data = workspaces.run_json(ctl_fn, *args, timeout=READ_TIMEOUT_S)
+            if rc == 9 and attempt == 0:
+                time.sleep(0.15)
+                continue
+            break
+        if rc == 9:
+            raise HTTPException(409, "index_locked")
+        if rc == 124:
+            raise HTTPException(504, "diff timed out")
+        if rc == 10 or data.get("error") == "workspace_missing":
+            raise HTTPException(409, "workspace_unavailable")
+        if rc != 0 or not data.get("ok"):
+            raise HTTPException(502, data.get("error") or "diff failed")
+        return {"job_id": job_id, "stale": False, **diffs.normalize(data)}
+
+    @router.get("/jobs/{job_id}/files")
+    def job_files(job_id: str, path: str | None = Query(None, max_length=400)) -> dict:
+        existing(job_id)
+        if path is None:
+            rc, data = workspaces.run_json(ctl_fn, "files-json", job_id, timeout=READ_TIMEOUT_S)
+            if rc == 124:
+                raise HTTPException(504, "listing timed out")
+            if rc != 0 or not data.get("ok"):
+                raise HTTPException(502, data.get("error") or "listing failed")
+            return {k: v for k, v in data.items() if k != "ok"}
+        try:
+            rel = diffs.validate_rel(path)
+        except ValueError:
+            raise HTTPException(400, "invalid path")
+        try:
+            r = ctl_fn("file-read", job_id, rel, text=False, timeout=READ_TIMEOUT_S)
+        except subprocess.TimeoutExpired:
+            raise HTTPException(504, "read timed out")
+        if r.returncode in (2, 4):
+            raise HTTPException(400, "invalid path")
+        if r.returncode == 3:
+            raise HTTPException(404, "file not found")
+        if r.returncode != 0:
+            raise HTTPException(502, "read failed")
+        data = r.stdout or b""
+        truncated = len(data) > MAX_FILE_BYTES
+        data = data[:MAX_FILE_BYTES]
+        try:
+            text = logs.redact_basic(data).decode("utf-8")
+        except UnicodeDecodeError:
+            raise HTTPException(415, "binary file; only UTF-8 text can be read")
+        return {"job_id": job_id, "path": rel, "bytes": len(data), "truncated": truncated, "content": text}
 
     def artifact_rows(job_id: str) -> list[dict]:
         out = []

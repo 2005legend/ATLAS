@@ -26,6 +26,7 @@ class ScriptedCtl:
 
     def __init__(self, root):
         self.root, self.calls, self.status, self.hooks, self.fail = root, [], {}, {}, {}
+        self.out, self.seq, self.raises = {}, {}, {}   # canned (rc, stdout) per op; ordered replies; exceptions
 
     def ops(self, op=None, job=None):
         return [c for c in self.calls if (op is None or c[0] == op) and (job is None or c[1] == job)]
@@ -35,6 +36,14 @@ class ScriptedCtl:
         op, job = args[0], args[1] if len(args) > 1 else None
         if op in self.hooks:
             self.hooks[op](job)
+        if op in self.raises:
+            raise self.raises[op]
+        if self.seq.get(op):
+            rc, so = self.seq[op].pop(0)
+            return subprocess.CompletedProcess(["dsh-ctl", *args], rc, so, "" if isinstance(so, str) else b"")
+        if op in self.out:
+            rc, so = self.out[op]
+            return subprocess.CompletedProcess(["dsh-ctl", *args], rc, so, "" if isinstance(so, str) else b"")
         if op in self.fail:
             return cp(*self.fail[op])
         ws = self.root / "workspaces" / str(job)

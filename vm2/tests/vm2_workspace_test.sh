@@ -151,6 +151,27 @@ o=$(ctl files-json "$j")
 fj=$(printf '%s' "$o" | python3 -c 'import json,sys;d=json.load(sys.stdin);print(len(d["files"]),d["truncated"],d["total"]>50,any(".git" in f["path"].split("/") for f in d["files"]))')
 [ "$fj" = "50 True True False" ] && ok "files-json caps at 50 files and hides .git" || bad "files-json" "$fj"
 
+# 14b blob identity: same line counts, different content -> different blob
+j2=$(job); spec "$j2" '{"repo_key":"fixture","base_branch":"main","base_commit":null,"branch":"atlas/1/blob","max_depth":400}'
+ctl workspace-create "$j2" >/dev/null; t2="$T/workspaces/$j2/tree"
+printf 'def greet():\n    return "AAAA"\n' > "$t2/src/app.py"
+b1=$(ctl diff-json "$j2" | python3 -c 'import json,sys;print([f for f in json.load(sys.stdin)["files"] if f["path"]=="src/app.py"][0]["blob"])')
+printf 'def greet():\n    return "BBBB"\n' > "$t2/src/app.py"
+b2=$(ctl diff-json "$j2" | python3 -c 'import json,sys;print([f for f in json.load(sys.stdin)["files"] if f["path"]=="src/app.py"][0]["blob"])')
+[ -n "$b1" ] && [ "$b1" != None ] && [ "$b1" != "$b2" ] && ok "diff-json blob changes with content even when line counts do not" || bad "blob identity" "b1=$b1 b2=$b2"
+
+# 14c file-read: regular file ok; .git, traversal, symlinks out of the tree, missing and directories refused
+rd() { ctl file-read "$j2" "$1" 2>/dev/null; echo "rc=$?"; }
+mkdir -p "$t2/sub"; printf 'hello read\n' > "$t2/sub/ok.txt"; ln -s /etc/passwd "$t2/sub/link_out"; ln -s ok.txt "$t2/sub/link_in"
+head -c 300000 /dev/zero | tr '\0' 'a' > "$t2/big.txt"
+r_ok=$(rd sub/ok.txt); r_git=$(rd .git); r_git2=$(rd sub/.git/config); r_dot=$(rd ../../etc/passwd); r_abs=$(rd /etc/passwd)
+r_out=$(rd sub/link_out); r_in=$(rd sub/link_in); r_none=$(rd nope.txt); r_dir=$(rd sub)
+big=$(ctl file-read "$j2" big.txt 2>/dev/null | wc -c)
+[ "$r_ok" = $'hello read\nrc=0' ] && [ "$r_git" = rc=2 ] && [ "$r_git2" = rc=2 ] && [ "$r_dot" = rc=2 ] && [ "$r_abs" = rc=2 ] \
+  && [ "$r_out" = rc=4 ] && [ "$r_in" = $'hello read\nrc=0' ] && [ "$r_none" = rc=3 ] && [ "$r_dir" = rc=3 ] && [ "$big" = 200001 ] \
+  && ok "file-read: regular files only, .git/traversal/absolute/outside-symlink refused, 200 KB cap" \
+  || bad "file-read" "ok=[$r_ok] git=$r_git git2=$r_git2 dot=$r_dot abs=$r_abs out=$r_out in=[$r_in] none=$r_none dir=$r_dir big=$big"
+
 # 15 snapshot patch applies cleanly to a fresh clone of the base
 j=$(job); spec "$j" '{"repo_key":"fixture","base_branch":"main","base_commit":null,"branch":"atlas/1/patch","max_depth":400}'
 ctl workspace-create "$j" >/dev/null; tr="$T/workspaces/$j/tree"

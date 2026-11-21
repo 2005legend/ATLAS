@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import subprocess
 from pathlib import Path
 from typing import Callable
 
@@ -16,9 +17,13 @@ PROMPT_SUFFIX = ("\n\nWork only inside the current directory: it is a Git worktr
                  "When done, summarise what you changed and the exact output of any tests you ran.")
 
 
-def run_json(ctl_fn: Callable, *args: str) -> tuple[int, dict]:
-    """Run a dsh-ctl subcommand that prints one JSON object; returns (exit code, parsed dict or {})."""
-    r = ctl_fn(*args)
+def run_json(ctl_fn: Callable, *args: str, timeout: float | None = None) -> tuple[int, dict]:
+    """Run a dsh-ctl subcommand that prints one JSON object; returns (exit code, parsed dict or {}).
+    On a timeout returns (124, {})."""
+    try:
+        r = ctl_fn(*args, **({"timeout": timeout} if timeout else {}))
+    except subprocess.TimeoutExpired:
+        return 124, {}
     lines = [ln for ln in (r.stdout or "").strip().splitlines() if ln.strip()]
     try:
         data = json.loads(lines[-1]) if lines else {}

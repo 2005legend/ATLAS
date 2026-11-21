@@ -23,7 +23,15 @@ _REDACT = [
 
 
 def redact(data: bytes) -> bytes:
+    """Log output: every pattern, including `key=value` assignments."""
     for pat, repl in _REDACT:
+        data = pat.sub(repl, data)
+    return data
+
+
+def redact_basic(data: bytes) -> bytes:
+    """Source files and diffs: only token-shaped secrets (Bearer, sk-, ibssh_). Code such as `token = x` stays readable."""
+    for pat, repl in _REDACT[:3]:
         data = pat.sub(repl, data)
     return data
 
