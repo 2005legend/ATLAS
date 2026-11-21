@@ -143,3 +143,20 @@ def test_bridge_factory_failure_still_interrupts(db, monkeypatch):
     assert poller is None
     assert _state(db, "executions", eid)["state"] == "queued"
     assert _state(db, "tasks", tid)["state"] == "running"
+
+
+def test_poller_honors_interval_environment(db, monkeypatch):
+    monkeypatch.setenv("ENG_POLL_INTERVAL_S", "7.5")
+    monkeypatch.setenv("ENG_DIFF_INTERVAL_S", "11")
+    poller = eng.startup_sequence(bridge=FakeBridge())
+
+    assert poller.interval == 7.5 and poller.diff_interval == 11.0
+
+
+@pytest.mark.parametrize("value", ["nonsense", "0", "-3"])
+def test_bad_interval_environment_falls_back_to_defaults(db, monkeypatch, value):
+    monkeypatch.setenv("ENG_POLL_INTERVAL_S", value)
+    monkeypatch.setenv("ENG_DIFF_INTERVAL_S", value)
+    poller = eng.startup_sequence(bridge=FakeBridge())
+
+    assert poller.interval == 2.0 and poller.diff_interval == 5.0

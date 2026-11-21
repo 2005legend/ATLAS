@@ -15,8 +15,15 @@ if [ -f /data/eng/eng.db ]; then
   python3 -c "import sqlite3,sys;s=sqlite3.connect(sys.argv[1]);d=sqlite3.connect(sys.argv[2]);s.backup(d)" /data/eng/eng.db "$T/eng/eng.db"
 fi
 cp /data/eng/token "$T/eng/" 2>/dev/null || true
-cp /data/eng/service/app.py "$T/eng/service/app.py"
-tar -czf /data/backups/critical/vm1-critical-$D.tgz -C /data/hermes config.yaml .env SOUL.md memories skills/research mcp/dsh_mcp.py mcp/pa_mcp.py mcp/dsh_token -C /data/pa service/app.py -C "$T" .
+cp /data/eng/service/*.py "$T/eng/service/"
+cp /data/eng/service/requirements.txt "$T/eng/service/" 2>/dev/null || true
+ENG_EXTRA=()
+if [ -d /data/eng/artifacts ]; then
+  # M2 execution artifacts (patches, untracked bundles, manifests) are the only copy of a
+  # worker's output; keep them under eng/artifacts/ so a restore is one extraction.
+  ENG_EXTRA=(--transform 's|^artifacts|eng/artifacts|' -C /data/eng artifacts)
+fi
+tar -czf /data/backups/critical/vm1-critical-$D.tgz -C /data/hermes config.yaml .env SOUL.md memories skills/research mcp/dsh_mcp.py mcp/pa_mcp.py mcp/dsh_token -C /data/pa service/app.py -C "$T" . ${ENG_EXTRA[@]+"${ENG_EXTRA[@]}"}
 rm -rf "$T"
 ls -1t /data/backups/critical/vm1-critical-*.tgz | tail -n +8 | xargs -r rm -f
 echo "ok $D"

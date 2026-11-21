@@ -4,6 +4,12 @@ After=network-online.target
 [Service]
 WorkingDirectory=/data/eng/service
 Environment=ENG_ROOT=/data/eng
+# Set ENG_BRIDGE_URL at deployment time, e.g.:
+#   Environment=ENG_BRIDGE_URL=http://VM2_TAILSCALE_IP:8000
+# The bridge token itself never appears here; only the 0600 file it was copied to.
+Environment=ENG_BRIDGE_TOKEN_FILE=/data/eng/bridge-token
+Environment=ENG_POLL_INTERVAL_S=2
+Environment=ENG_DIFF_INTERVAL_S=5
 ExecStart=/data/eng/service/.venv/bin/uvicorn app:app --host 127.0.0.1 --port 8110 --log-level warning
 Restart=on-failure
 RestartSec=5

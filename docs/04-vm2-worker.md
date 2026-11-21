@@ -99,6 +99,68 @@ sudo cp dsh-bridge.service /etc/systemd/system/ && sudo systemctl daemon-reload 
 
 **Check:** `curl -s localhost:8000/health` shows `"bridge":"ok"`, `"freellmapi":"ok"` and `"dsh":true`.
 
+## M2 engineering jobs (same bridge, port 8000)
+
+M2 gives an engineering task a real Git worktree on VM 2 and streams its logs, diffs and artifacts back to VM 1.
+No port is added: the job endpoints live on the existing bridge (`/jobs*`), VM 1 still listens only on
+`127.0.0.1:8110`, and the firewall is unchanged.
+
+**Workspace, per job.** `/data/dsh/workspaces/<job>/` contains a private shallow **bare** repository (`repo.git`)
+cloned from an allowlisted source in `/etc/dsh/bridge/repos.json` (this build: `atlas` →
+`/srv/atlas/repos/atlas.git`), plus a genuine linked worktree (`tree/`) on branch
+`eng/s<session>-t<task>-a<attempt>`. The job directory is the only `/data` path bound into its sandbox, at the
+same path inside and outside, so `.git` and `git status` work in the sandbox. Remotes are removed after setup
+(nothing can be pushed), each job has its own object store, and one worker cannot read another's Git metadata.
+`dsh-runner` owns the worktree; `dsh-bridge` owns `workspace.json` and the job row.
+
+**Shared slots.** `MAX_SLOTS = 2`: at most two engineering sandboxes run at once across all sessions. A third
+job stays `queued` in the bridge; there are no per-session reservations. `/health` reports `slots`,
+`running_by_kind`, `queued_by_kind` and `zombie_units`.
+
+**Execution is not acceptance.** A job that exits 0 is `completed`, which means DSH ran and committed — not that
+the work is accepted. On VM 1 the task stays `running` with `review_state='pending'` and no lease until a review
+accepts it; only then do dependent tasks unblock. A `failed`, `timed_out` or `cancelled` job fails or cancels the
+task and cascades to dependents; `interrupted` and `lost` leave dependents blocked.
+
+**Endpoints** (bearer auth; reachable from VM 1 only):
+
+| Endpoint | Purpose |
+|---|---|
+| `POST /jobs` | 201 for a new job, 200 for a duplicate `(task_id, attempt)`. `repo_key` must be allowlisted (`atlas`), `input_files` must be empty, `timeout_s` 30–7200 |
+| `GET /jobs/{id}` | status, state, exit code, error |
+| `POST /jobs/{id}/cancel` | stop the sandbox; terminal once cancelled |
+| `GET /jobs/{id}/logs?stdout_after=N&stderr_after=M` | new chunks with offsets and a `resync` flag when the bridge had to restart |
+| `GET /jobs/{id}/diff?include_untracked=0\|1` | structured Git view from `dsh-ctl diff-json`; `409 index_locked` / `409 workspace_unavailable` are transient |
+| `GET /jobs/{id}/verify` | committed SHA and worktree checks |
+| `GET /jobs/{id}/artifacts` | only `patch`, `untracked`, `manifest` |
+| `GET /jobs/{id}/artifacts/{kind}` | one file, ≤200 MB, with `X-Content-SHA256` |
+
+**Install M2 on VM 2 (first part of the deployment):**
+
+```bash
+sudo systemctl stop dsh-bridge
+sudo install -o dsh-bridge -m 0644 bridge/*.py /data/dsh/bridge/
+sudo install -o root -m 0755 dsh-ctl /usr/local/sbin/dsh-ctl
+sudo install -o root -m 0600 bridge/repos.json /etc/dsh/bridge/repos.json   # edit the source paths
+sudo -u dsh-bridge sh -c 'cd /data/dsh/bridge && umask 077 && python3 migrate_m2.py \
+  --db /data/dsh/bridge/tasks.db --backup-dir /data/backups --apply'
+sudo systemctl restart dsh-bridge
+```
+
+The migration is additive (new columns/tables only), so the previous bridge code still runs against it. The bridge
+must be stopped for `--apply`; the script takes its own copy first. Confirm `PRAGMA integrity_check` and
+`PRAGMA foreign_key_check` afterwards, then verify `/health` plus the legacy `/tasks` smoke before any M2 job
+starts.
+
+**Recovery.** Reconciliation never resubmits: on restart VM 1 asks the bridge about each in-flight job, reattaches
+confirmed-running ones, marks a job the bridge no longer knows as `lost`, and leaves an unreachable bridge's jobs
+exactly as they were. `sudo dsh-ctl workspace-recover <job>` rebuilds `repo.git` + `tree/` from
+`snapshots/<job>/` when a worktree is damaged; claim-based tasks that were in flight are marked interrupted and
+never re-run automatically.
+
+**Limits.** Two concurrent jobs, 30–7200 s per job, logs streamed in bounded chunks, artifacts 200 MB per file
+and 500 MB per execution on VM 1. Diffs are read-only and computed by the bridge, never merged on VM 1.
+
 ## Connect Hermes (on VM 1)
 
 ```bash

@@ -342,6 +342,14 @@ def interrupt_inflight(c: Optional[sqlite3.Connection] = None) -> int:
         return _interrupt_rows(conn)
 
 
+def _env_seconds(name: str, default: float) -> float:
+    try:
+        value = float(os.environ.get(name, ""))
+    except ValueError:
+        return default
+    return value if value > 0 else default
+
+
 def startup_sequence(bridge=None):
     """Bring the service up in the only safe order: apply the M2 schema, ask the bridge about
     every in-flight execution (reconcile never submits), then interrupt whatever is left, and
@@ -371,7 +379,11 @@ def startup_sequence(bridge=None):
 
     interrupt_inflight()
 
-    _poller = streaming.Poller(bridge) if bridge is not None else None
+    _poller = streaming.Poller(
+        bridge,
+        interval=_env_seconds("ENG_POLL_INTERVAL_S", streaming.DEFAULT_INTERVAL),
+        diff_interval=_env_seconds("ENG_DIFF_INTERVAL_S", 5.0),
+    ) if bridge is not None else None
     return _poller
 
 

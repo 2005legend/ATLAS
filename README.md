@@ -13,6 +13,7 @@ It is built from free parts:
 | [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (DSH) | Coding agent; each task runs in its own systemd sandbox | Cloud VM 2 |
 | [freellmapi](https://github.com/tashfeenahmed/freellmapi) | One OpenAI-compatible endpoint over several free model tiers | Cloud VM 2 |
 | Personal-assistant service (this repo) | Tasks, projects, inbox, habits, expenses, follow-ups, job tracker, focus, learning, revision (FastAPI + SQLite) | Cloud VM 1 |
+| Engineering command center (this repo) | Sessions and a task graph, real Git worktrees for DSH, two shared sandbox slots, streamed logs, live diffs, artifacts and a review gate | Cloud VM 1 + VM 2 |
 | Reminder worker (this repo) | Sends reminders, the morning briefing and the Sunday review on time; wakes paused VMs | Cloudflare Workers (free plan) |
 | Ollama | Local fallback models | Laptop and VM 2 |
 | Tailscale | Private network between all three machines | Everywhere |
@@ -65,6 +66,23 @@ review follows. Both come from the Cloudflare worker, so they arrive even when b
 
  Laptop: Tailscale, Ollama, dashboard (127.0.0.1:8765), wake-and-backup script
 ```
+
+## Engineering command center
+
+The engineering service (`assistant/eng_service/`, VM 1 :8110) runs coding work end to end. A session is a set of
+tasks with dependencies; executing a task asks the bridge on VM 2 for a real workspace, because each job gets a
+private shallow bare repository plus a linked Git worktree inside its own sandbox. At most two jobs run at once,
+shared across sessions; a third waits as `queued`.
+
+Logs stream back as events (the same SSE stream the assistant already uses), diffs are read live per worker and
+merged only for display, and completed jobs leave artifacts (patch, untracked bundle, manifest) on VM 1.
+
+The rule that matters: **a job exiting 0 is execution, not acceptance.** The task stays `running` with
+`review_state='pending'` and its dependents stay blocked until a review decision. Failed, timed-out or cancelled
+jobs fail/cancel the task; interrupted or lost jobs never re-run automatically, and restart reconciliation asks
+the bridge before changing anything. Workspace layout, endpoints and limits are in [doc 4](docs/04-vm2-worker.md);
+the security properties in [doc 6](docs/06-security.md); backups, migration and rollback in
+[doc 7](docs/07-backups.md).
 
 ## Measured results
 
