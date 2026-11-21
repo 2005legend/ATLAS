@@ -31,5 +31,5 @@ failing the work, a startup stall); they are fixed and covered by `assistant/eng
 - `run_security.py`: cross-worker isolation, traversal and symlink attempts, unauthenticated access, sandbox
   properties and firewall rules unchanged.
 
-Both need the M2 bridge deployed on VM 2 (the VM 2 deployment and migration procedure is in the plan), so they run
-only after that deploy is approved.
+Both need the M2 bridge deployed on VM 2 (procedure: `docs/superpowers/plans/2026-11-21-atlas-m2-deploy-runbook.md`),
+so they run only after that deploy is approved.
