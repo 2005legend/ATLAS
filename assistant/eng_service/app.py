@@ -372,10 +372,11 @@ def startup_sequence(bridge=None):
     _bridge = bridge
     if bridge is not None:
         try:
-            with tx() as c:
-                executions.reconcile_startup(c, bridge)
+            # no transaction is open while the bridge answers, and the pass ends at the first outage
+            executions.reconcile_startup_live(
+                bridge, read, tx, budget_s=_env_seconds("ENG_RECONCILE_BUDGET_S", executions.RECONCILE_BUDGET_S))
         except bridge_client.BridgeError:
-            pass  # unreachable or misbehaving bridge: reconcile changed nothing, and nothing gets re-run
+            pass  # misbehaving bridge: what was applied stays, and nothing gets re-run
 
     interrupt_inflight()
 

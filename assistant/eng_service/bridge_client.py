@@ -38,6 +38,12 @@ class BridgeUnavailable(BridgeError):
     """Connection failure or a retryable status that never recovered."""
 
 
+class BridgeAuthError(BridgeUnavailable):
+    """401/403: the bridge refused our credentials. That is a configuration problem to be fixed by an
+    operator, never a verdict on the work, so callers treat it as an outage (back off, report, retry
+    later) and must not fail an execution because of it. Retrying immediately cannot help."""
+
+
 class BridgeConflict(BridgeError):
     """409: transient by contract (`index_locked`, `workspace_unavailable`) but reported honestly."""
 
@@ -69,6 +75,8 @@ def _detail(response: httpx.Response) -> Any:
 
 
 class BridgeClient:
+    QUICK_TIMEOUT = 3.0  # budget of quick_status(): one attempt, short timeout (startup reconciliation)
+
     def __init__(self, base_url: str, token: str, timeout: float = DEFAULT_TIMEOUT,
                  retries: int = DEFAULT_RETRIES, backoff: float = 0.2):
         self.base_url = base_url.rstrip("/")
@@ -98,11 +106,14 @@ class BridgeClient:
         time.sleep(min(self.backoff * (2 ** attempt), MAX_BACKOFF))
 
     def _request(self, method: str, path: str, *, params: Mapping[str, Any] | None = None,
-                 json_body: Any = None) -> httpx.Response:
+                 json_body: Any = None, retries: int | None = None,
+                 timeout: float | None = None) -> httpx.Response:
+        attempts = max(1, int(retries)) if retries else self.retries
+        extra = {"timeout": timeout} if timeout else {}
         last: BridgeError | None = None
-        for attempt in range(self.retries):
+        for attempt in range(attempts):
             try:
-                response = self._http.request(method, path, params=params, json=json_body)
+                response = self._http.request(method, path, params=params, json=json_body, **extra)
             except httpx.HTTPError as exc:
                 last = BridgeUnavailable(0, f"{type(exc).__name__}: {exc}")
             else:
@@ -111,13 +122,15 @@ class BridgeClient:
                 detail = _detail(response)
                 if response.status_code in RETRY_STATUS:
                     last = BridgeUnavailable(response.status_code, detail)
+                elif response.status_code in (401, 403):
+                    raise BridgeAuthError(response.status_code, f"credentials rejected: {detail}")
                 elif response.status_code == 404:
                     raise BridgeNotFound(404, detail)
                 elif response.status_code == 409:
                     raise BridgeConflict(409, detail)
                 else:
                     raise BridgeError(response.status_code, detail)
-            if attempt + 1 < self.retries:
+            if attempt + 1 < attempts:
                 self._sleep(attempt)
         raise last or BridgeUnavailable(0, "bridge request failed")
 
@@ -132,6 +145,11 @@ class BridgeClient:
 
     def status(self, job_id: str) -> dict:
         return self._request("GET", f"/jobs/{self._job(job_id)}").json()
+
+    def quick_status(self, job_id: str) -> dict:
+        """One attempt with a short timeout. Startup reconciliation uses it so that an unreachable bridge
+        costs seconds, not retries x timeout per execution."""
+        return self._request("GET", f"/jobs/{self._job(job_id)}", retries=1, timeout=self.QUICK_TIMEOUT).json()
 
     def cancel(self, job_id: str) -> dict:
         return self._request("POST", f"/jobs/{self._job(job_id)}/cancel").json()
@@ -177,9 +195,12 @@ class BridgeClient:
                             raise BridgeIntegrityError(200, f"sha256 mismatch: expected {expected}, got {actual}")
                         os.replace(part, dest)
                         return {"path": str(dest), "bytes": size, "sha256": actual}
+                    response.read()  # a streamed error body must be read before it can be parsed
                     detail = _detail(response)
                     if response.status_code in RETRY_STATUS:
                         last = BridgeUnavailable(response.status_code, detail)
+                    elif response.status_code in (401, 403):
+                        raise BridgeAuthError(response.status_code, f"credentials rejected: {detail}")
                     elif response.status_code == 404:
                         raise BridgeNotFound(404, detail)
                     else:

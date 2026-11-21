@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import sqlite3
+import time
 from typing import Any
 
 import bridge_client
@@ -212,26 +213,70 @@ def record_review(c: sqlite3.Connection, task_id: int, decision: str, actor: str
     return app.get_task_row(c, task_id)
 
 
+RECONCILE_BUDGET_S = 15.0
+
+
+def _fetch_view(bridge, ex) -> tuple[str, dict | None]:
+    """('view', job view) | ('lost', None) | ('down', None). Uses the short-budget call when the client
+    has one, so an unreachable bridge costs seconds, not retries x timeout."""
+    ask = getattr(bridge, "quick_status", None) or bridge.status
+    try:
+        return "view", ask(ex["job_id"])
+    except bridge_client.BridgeNotFound:
+        return "lost", None
+    except bridge_client.BridgeUnavailable:  # includes BridgeAuthError: an outage, never a verdict
+        return "down", None
+
+
+def _apply_view(c: sqlite3.Connection, ex: Any, kind: str, view: dict | None) -> int:
+    if kind == "lost":
+        apply_terminal(c, ex, "lost", error="bridge has no record of this job")
+        return 1
+    state = (view or {}).get("state")
+    if state in BRIDGE_TERMINAL:
+        apply_terminal(c, ex, state, exit_code=view.get("exit_code"), error=view.get("error"))
+        return 1
+    if state == "running" and ex["state"] == "queued":
+        mark_started(c, ex)
+        return 1
+    return 0
+
+
 def reconcile_startup(c: sqlite3.Connection, bridge: bridge_client.BridgeClient) -> int:
-    """Ask the bridge about every execution that was in flight. A bridge we cannot reach is left
-    exactly as it was: never guessed, never resubmitted."""
+    """Ask the bridge about every execution that was in flight, inside the caller's transaction. The first
+    sign that the bridge is down ends the pass (the rest is left for the poller): a bridge we cannot reach
+    is never guessed about and never resubmitted. Prefer reconcile_startup_live at service start."""
     _require_schema(c)
     acted = 0
     rows = c.execute("SELECT * FROM executions WHERE state IN ('queued','running') ORDER BY id").fetchall()
     for ex in rows:
-        try:
-            view = bridge.status(ex["job_id"])
-        except bridge_client.BridgeNotFound:
-            apply_terminal(c, ex, "lost", error="bridge has no record of this job")
-            acted += 1
-            continue
-        except bridge_client.BridgeUnavailable:
-            continue
-        state = (view or {}).get("state")
-        if state in BRIDGE_TERMINAL:
-            apply_terminal(c, ex, state, exit_code=view.get("exit_code"), error=view.get("error"))
-            acted += 1
-        elif state == "running" and ex["state"] == "queued":
-            mark_started(c, ex)
-            acted += 1
+        kind, view = _fetch_view(bridge, ex)
+        if kind == "down":
+            break
+        acted += _apply_view(c, ex, kind, view)
+    return acted
+
+
+def reconcile_startup_live(bridge, read, tx, budget_s: float = RECONCILE_BUDGET_S) -> int:
+    """Startup reconciliation that never holds the database write lock while waiting for the network:
+    the in-flight executions are read first, each bridge answer is fetched with no transaction open, and
+    each result is applied in its own short transaction. Stops at the first outage or when `budget_s`
+    seconds are used up; whatever is left is picked up by the poller."""
+    with read() as c:
+        _require_schema(c)
+        rows = [dict(r) for r in c.execute(
+            "SELECT * FROM executions WHERE state IN ('queued','running') ORDER BY id").fetchall()]
+    deadline = time.monotonic() + budget_s
+    acted = 0
+    for ex in rows:
+        if time.monotonic() >= deadline:
+            break
+        kind, view = _fetch_view(bridge, ex)
+        if kind == "down":
+            break
+        with tx() as c:
+            fresh = c.execute("SELECT * FROM executions WHERE id=?", (ex["id"],)).fetchone()
+            if fresh is None or fresh["state"] not in ("queued", "running"):
+                continue
+            acted += _apply_view(c, fresh, kind, view)
     return acted

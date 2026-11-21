@@ -17,6 +17,9 @@ import executions
 
 MAX_TEXT = 3500
 MAX_EVENTS_PER_SEC = 20
+MAX_DRAIN_ROUNDS = 8       # log chunks (64 KiB each) fetched per tick while a job is running
+MAX_FINAL_ROUNDS = 64      # ... and when the job has finished: the tail must reach VM 1 before it is closed
+FINAL_MAX_EVENTS = 400     # event budget for that final drain (about 1.4 MB of text); beyond it, aggregate markers
 DEFAULT_INTERVAL = 2.0
 MAX_BACKOFF = 30.0
 OUTPUT_STREAMS = ("stdout", "stderr")
@@ -34,7 +37,7 @@ def backoff_delay(failures: int, interval: float = DEFAULT_INTERVAL, cap: float 
 
 
 def ingest_logs(c, execution: Any, logs: dict, *, now: Callable[[], float] | None = None,
-                window: dict | None = None) -> tuple[int, int]:
+                window: dict | None = None, max_events: int = MAX_EVENTS_PER_SEC) -> tuple[int, int]:
     """Append new stdout/stderr bytes as `execution.output` events and advance the offsets.
 
     Each event carries at most MAX_TEXT characters. `window` enforces the per-execution budget of
@@ -68,10 +71,10 @@ def ingest_logs(c, execution: Any, logs: dict, *, now: Callable[[], float] | Non
             moment = clock()
             if window.get("started") is None or moment - float(window["started"]) >= 1.0:
                 window["started"], window["used"] = moment, 0
-            budget = max(0, MAX_EVENTS_PER_SEC - int(window.get("used", 0)))
+            budget = max(0, max_events - int(window.get("used", 0)))
             if len(pieces) > budget:
                 dropped, pieces = pieces[budget:], pieces[:budget]
-                window["used"] = MAX_EVENTS_PER_SEC
+                window["used"] = max_events
             else:
                 window["used"] = int(window.get("used", 0)) + len(pieces)
 
@@ -215,41 +218,75 @@ class Poller:
                     executions.mark_started(c, fresh)
         return True
 
+    def _drain(self, execution, *, final: bool) -> bool:
+        """Fetch and ingest log chunks until both streams are at their end. Offsets are persisted after
+        every chunk, so an interruption loses nothing and repeats nothing. While the job runs this is
+        bounded (MAX_DRAIN_ROUNDS per tick); once it has finished the bound is much larger and the
+        event budget bigger, because nothing will read this execution's output after it is closed.
+        Returns True when the output is fully read, False when the round limit was hit first."""
+        eid, job = execution["id"], execution["job_id"]
+        rounds = MAX_FINAL_ROUNDS if final else MAX_DRAIN_ROUNDS
+        budget = FINAL_MAX_EVENTS if final else MAX_EVENTS_PER_SEC
+        window = {"started": None, "used": 0} if final else self._window(eid)
+        for _ in range(rounds):
+            with self._read_ctx() as c:
+                row = c.execute("SELECT state, stdout_offset, stderr_offset FROM executions WHERE id=?",
+                                (eid,)).fetchone()
+            if row is None or row["state"] not in ("queued", "running"):
+                return True
+            out_before, err_before = int(row["stdout_offset"] or 0), int(row["stderr_offset"] or 0)
+            logs = self.bridge.logs(job, out_before, err_before)
+            if not logs:
+                return True
+            with self._tx_ctx() as c:
+                fresh = c.execute("SELECT * FROM executions WHERE id=?", (eid,)).fetchone()
+                if fresh is None or fresh["state"] not in ("queued", "running"):
+                    return True
+                out_after, err_after = ingest_logs(c, fresh, logs, now=self._now, window=window,
+                                                   max_events=budget)
+            at_end = all((logs.get(s) or {}).get("eof", True) for s in OUTPUT_STREAMS)
+            if at_end or (out_after, err_after) == (out_before, err_before):
+                return True  # the end, or no progress: never spin on a stalled chunk
+        return False
+
     def _poll(self, execution) -> None:
         job = execution["job_id"]
-        with self._lock(execution["id"]):
+        eid = execution["id"]
+        with self._lock(eid):
             try:
                 view = self.bridge.status(job)
-                logs = self.bridge.logs(job, int(execution["stdout_offset"]),
-                                        int(execution["stderr_offset"]))
+                if not isinstance(view, dict):
+                    self._failure(execution, "bridge returned no job state")
+                    return
+                state = view.get("state")
+                final = state in executions.BRIDGE_TERMINAL
+                with self._tx_ctx() as c:  # the started marker goes first, so it precedes the output
+                    fresh = c.execute("SELECT * FROM executions WHERE id=?", (eid,)).fetchone()
+                    if fresh is None or fresh["state"] not in ("queued", "running"):
+                        self._submitted.discard(eid)
+                        return
+                    if state == "running" and fresh["state"] == "queued":
+                        executions.mark_started(c, fresh)
+                drained = self._drain(execution, final=final)
             except bridge_client.BridgeNotFound:
                 self._terminal(execution, "lost", error="bridge has no record of this job")
                 return
-            except bridge_client.BridgeUnavailable as exc:
+            except bridge_client.BridgeUnavailable as exc:  # includes rejected credentials: an outage, not a verdict
                 self._failure(execution, exc.detail)
                 return
             except bridge_client.BridgeError as exc:
                 self._failure(execution, exc.detail)
                 return
-            if not isinstance(view, dict):
-                self._failure(execution, "bridge returned no job state")
-                return
-            self._note_success(execution["id"])
-            state = view.get("state")
-            with self._tx_ctx() as c:
-                fresh = c.execute("SELECT * FROM executions WHERE id=?", (execution["id"],)).fetchone()
-                if fresh is None or fresh["state"] not in ("queued", "running"):
-                    self._submitted.discard(execution["id"])
-                    return
-                if state == "running" and fresh["state"] == "queued":
-                    executions.mark_started(c, fresh)
-                    fresh = c.execute("SELECT * FROM executions WHERE id=?", (execution["id"],)).fetchone()
-                if logs:
-                    ingest_logs(c, fresh, logs, now=self._now, window=self._window(fresh["id"]))
-                if state in executions.BRIDGE_TERMINAL:
+            self._note_success(eid)
+            if final and drained:  # close only after the last byte of output has been ingested
+                with self._tx_ctx() as c:
+                    fresh = c.execute("SELECT * FROM executions WHERE id=?", (eid,)).fetchone()
+                    if fresh is None or fresh["state"] not in ("queued", "running"):
+                        self._submitted.discard(eid)
+                        return
                     executions.apply_terminal(c, fresh, state, exit_code=view.get("exit_code"),
                                               error=view.get("error"))
-                    self._submitted.discard(execution["id"])
+                self._submitted.discard(eid)
             self._poll_diff(execution)
 
     def _poll_diff(self, execution) -> None:
