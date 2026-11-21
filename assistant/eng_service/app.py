@@ -18,7 +18,7 @@ import secrets
 import sqlite3
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, AsyncIterator, Iterator, Literal, Optional
@@ -36,6 +36,8 @@ DEFAULT_LEASE_S = 60
 TERMINAL = ("done", "failed", "cancelled")
 _lock = threading.Lock()
 _bridge = None  # bridge_client.BridgeClient once startup finds ENG_BRIDGE_URL
+_poller = None  # streaming.Poller while the service is running
+_poller_task = None
 
 
 # ---------- storage ----------
@@ -340,6 +342,39 @@ def interrupt_inflight(c: Optional[sqlite3.Connection] = None) -> int:
         return _interrupt_rows(conn)
 
 
+def startup_sequence(bridge=None):
+    """Bring the service up in the only safe order: apply the M2 schema, ask the bridge about
+    every in-flight execution (reconcile never submits), then interrupt whatever is left, and
+    finally return a poller for confirmed-in-flight work. A bridge we cannot build or reach
+    leaves every execution untouched — never a guessed success, never an automatic re-run."""
+    global _bridge, _poller
+    import bridge_client
+    import executions
+    import streaming
+
+    init_db()
+    with tx() as c:
+        m2_schema.ensure_m2_schema(c)
+
+    if bridge is None and bridge_client.configured():
+        try:
+            bridge = bridge_client.client_from_env()
+        except bridge_client.BridgeError:
+            bridge = None
+    _bridge = bridge
+    if bridge is not None:
+        try:
+            with tx() as c:
+                executions.reconcile_startup(c, bridge)
+        except bridge_client.BridgeError:
+            pass  # unreachable or misbehaving bridge: reconcile changed nothing, and nothing gets re-run
+
+    interrupt_inflight()
+
+    _poller = streaming.Poller(bridge) if bridge is not None else None
+    return _poller
+
+
 # ---------- API ----------
 def auth(authorization: str = Header(default="")) -> None:
     got = authorization.removeprefix("Bearer ").strip()
@@ -352,11 +387,27 @@ A = [Depends(auth)]
 
 
 @app.on_event("startup")
-def _startup() -> None:
-    init_db()
-    with tx() as c:
-        m2_schema.ensure_m2_schema(c)
-    interrupt_inflight()
+async def _startup() -> None:
+    global _poller_task
+    poller = startup_sequence()
+    if poller is not None:
+        _poller_task = asyncio.create_task(poller.run_forever())
+
+
+@app.on_event("shutdown")
+async def _shutdown() -> None:
+    global _poller, _poller_task, _bridge
+    if _poller is not None:
+        _poller.stop()
+    if _poller_task is not None:
+        _poller_task.cancel()
+        with suppress(asyncio.CancelledError):
+            await _poller_task
+        _poller_task = None
+    if _bridge is not None:
+        _bridge.close()
+        _bridge = None
+    _poller = None
 
 
 @app.get("/health")
