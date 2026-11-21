@@ -52,9 +52,28 @@ def latest_execution(c: sqlite3.Connection, task_id: int) -> sqlite3.Row | None:
                      (task_id,)).fetchone()
 
 
+def branch_name(session_id: int, task_id: int, attempt: int) -> str:
+    return f"eng/s{session_id}-t{task_id}-a{attempt}"
+
+
+def submission_spec(c: sqlite3.Connection, execution: Any) -> dict:
+    """Everything the bridge needs, derived from immutable task/session fields."""
+    task = c.execute("SELECT * FROM tasks WHERE id=?", (execution["task_id"],)).fetchone()
+    if task is None:
+        raise ValueError(f"task {execution['task_id']} not found")
+    attempt = int(task["attempts"]) or 1
+    return {"task_id": int(execution["task_id"]), "attempt": attempt,
+            "session_id": int(execution["session_id"]),
+            "repo_key": execution["repo_key"], "base_branch": execution["base_branch"],
+            "base_commit": execution["base_commit"],
+            "branch": branch_name(execution["session_id"], execution["task_id"], attempt),
+            "prompt": task["objective"],
+            "timeout_s": max(30, min(int(task["timeout_s"]), 7200))}
+
+
 def start_execution(c: sqlite3.Connection, task_id: int, actor: str = "atlas-eng", *,
                     repo_key: str | None = None, base_branch: str | None = None,
-                    base_commit: str | None = None, branch: str | None = None) -> sqlite3.Row:
+                    base_commit: str | None = None) -> sqlite3.Row:
     """Queue one execution for a ready task. Never talks to the bridge: that is the poller's job."""
     _require_schema(c)
     app = _app()
@@ -73,7 +92,7 @@ def start_execution(c: sqlite3.Connection, task_id: int, actor: str = "atlas-eng
 
     repo = (repo_key or REPO_KEY).strip()
     base = (base_branch or session["base_branch"] or "main").strip()
-    ref = (branch or f"eng/s{session['id']}-t{task_id}-a{attempt}").strip()
+    ref = branch_name(session["id"], task_id, attempt)
     ts = app.now_iso()
     claimed = c.execute(
         "UPDATE tasks SET state='running', claimed_by=?, claim_token=NULL, claim_expires_at=NULL,"
@@ -92,7 +111,7 @@ def start_execution(c: sqlite3.Connection, task_id: int, actor: str = "atlas-eng
     return _execution(c, eid)
 
 
-def _mark_started(c: sqlite3.Connection, execution: sqlite3.Row) -> None:
+def mark_started(c: sqlite3.Connection, execution: sqlite3.Row) -> None:
     app = _app()
     ts = app.now_iso()
     changed = c.execute(
@@ -213,6 +232,6 @@ def reconcile_startup(c: sqlite3.Connection, bridge: bridge_client.BridgeClient)
             apply_terminal(c, ex, state, exit_code=view.get("exit_code"), error=view.get("error"))
             acted += 1
         elif state == "running" and ex["state"] == "queued":
-            _mark_started(c, ex)
+            mark_started(c, ex)
             acted += 1
     return acted
