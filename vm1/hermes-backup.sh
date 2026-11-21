@@ -10,6 +10,12 @@ for db in state.db kanban.db mcp/task_history.db; do
 done
 mkdir -p "$T/pa" && python3 -c "import sqlite3,sys;s=sqlite3.connect(sys.argv[1]);d=sqlite3.connect(sys.argv[2]);s.backup(d)" /data/pa/pa.db "$T/pa/pa.db"
 cp /data/pa/token /data/pa/worker.json "$T/pa/" 2>/dev/null || true
+mkdir -p "$T/eng/service"
+if [ -f /data/eng/eng.db ]; then
+  python3 -c "import sqlite3,sys;s=sqlite3.connect(sys.argv[1]);d=sqlite3.connect(sys.argv[2]);s.backup(d)" /data/eng/eng.db "$T/eng/eng.db"
+fi
+cp /data/eng/token "$T/eng/" 2>/dev/null || true
+cp /data/eng/service/app.py "$T/eng/service/app.py"
 tar -czf /data/backups/critical/vm1-critical-$D.tgz -C /data/hermes config.yaml .env SOUL.md memories skills/research mcp/dsh_mcp.py mcp/pa_mcp.py mcp/dsh_token -C /data/pa service/app.py -C "$T" .
 rm -rf "$T"
 ls -1t /data/backups/critical/vm1-critical-*.tgz | tail -n +8 | xargs -r rm -f

@@ -6,8 +6,8 @@ Systemd timers with `Persistent=true`, so a backup missed while the VM was pause
 
 - **VM 1**: copy `vm1/hermes-backup.sh` to `~/bin/` and the `.service`/`.timer` to `~/.config/systemd/user/`, then
   `systemctl --user enable --now hermes-backup.timer`. It writes a full `hermes backup` (keeps 3) and a small
-  critical archive (config, .env, SOUL.md, memories, MCP code, tokens, SQLite copies of the Hermes and assistant
-  databases; keeps 7) to `/data/backups/`.
+  critical archive (config, .env, SOUL.md, memories, MCP code, tokens, SQLite copies of the Hermes, assistant and
+  engineering databases; keeps 7) to `/data/backups/`.
 - **VM 2**: install `vm2/vm2-backup.sh` to `/usr/local/sbin/` (root, 0700) and the units to `/etc/systemd/system/`,
   then `sudo systemctl enable --now vm2-backup.timer`. Root-only archive of the bridge and freellmapi databases,
   `/etc/dsh`, sudoers, firewall, unit files and the freellmapi config.

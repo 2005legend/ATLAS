@@ -1,0 +1,11 @@
+[Unit]
+Description=ATLAS engineering orchestrator (sessions, task graph, events)
+After=network-online.target
+[Service]
+WorkingDirectory=/data/eng/service
+Environment=ENG_ROOT=/data/eng
+ExecStart=/data/eng/service/.venv/bin/uvicorn app:app --host 127.0.0.1 --port 8110 --log-level warning
+Restart=on-failure
+RestartSec=5
+[Install]
+WantedBy=default.target
