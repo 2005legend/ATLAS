@@ -20,6 +20,10 @@ cleanup() {
     systemctl stop "dsh-$j.service" >/dev/null 2>&1; systemctl reset-failed "dsh-$j.service" >/dev/null 2>&1
     rm -rf "/data/dsh/workspaces/$j" "/data/dsh/snapshots/$j" "/data/dsh/inbox/$j" "/data/dsh/jobs/$j" "/data/dsh/homes/$j"
   done
+  if [ -f "$WORK/legacy.id" ]; then
+    L=$(cat "$WORK/legacy.id")
+    if [[ "$L" =~ ^task-[0-9a-f]{12}$ ]]; then rm -rf "/data/dsh/workspaces/$L" "/data/dsh/homes/$L" "/data/dsh/inbox/$L"; fi
+  fi
   rm -f "$STUB"; rm -rf "$WORK"
 }
 trap cleanup EXIT
@@ -87,6 +91,18 @@ ctl stop "$J4" >/dev/null
 J5=$(mkjob 'echo x'); rm -rf "/data/dsh/workspaces/$J5/tree"
 ctl start "$J5" 600 >/dev/null; rc1=$?; ctl start "$J" 5 >/dev/null; rc2=$?
 [ $rc1 = 10 ] && [ $rc2 = 2 ] && ok "start refuses a missing worktree (10) and a bad timeout (2)" || bad "start guards" "rc=$rc1/$rc2"
+
+# 8 the LEGACY path Hermes uses today still works end to end with this dsh-ctl: prepare -> run -> list -> read -> diff
+LEG="task-$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n')"; echo "$LEG" > "$WORK/legacy.id"
+install -d -o dsh-bridge -g dsh-bridge -m 0700 "/data/dsh/inbox/$LEG" "/data/dsh/inbox/$LEG/files"
+printf '%s' 'echo legacy-ok > legacy.txt; cat seed.txt >> legacy.txt' > "/data/dsh/inbox/$LEG/prompt.txt"
+printf 'seed-line\n' > "/data/dsh/inbox/$LEG/files/seed.txt"; chown -R dsh-bridge:dsh-bridge "/data/dsh/inbox/$LEG"
+ctl prepare "$LEG" >/dev/null 2>&1; p_rc=$?
+ctl run "$LEG" 60 >/dev/null 2>&1; r_rc=$?
+l_out=$(ctl list "$LEG" 2>/dev/null); rd_out=$(ctl read "$LEG" legacy.txt 2>/dev/null); d_out=$(ctl diff "$LEG" 2>/dev/null)
+[ $p_rc = 0 ] && [ $r_rc = 0 ] && echo "$l_out" | grep -q '^legacy.txt' && echo "$l_out" | grep -q '^seed.txt' \
+  && [ "$rd_out" = $'legacy-ok\nseed-line' ] && echo "$d_out" | grep -q 'legacy-ok' \
+  && ok "legacy prepare/run/list/read/diff work end to end in the real sandbox" || bad "legacy path" "prepare=$p_rc run=$r_rc list=[$l_out] read=[$rd_out]"
 
 # 7 the legacy stop contract still works for task-* ids (silent, exit 0)
 out7=$(ctl stop task-000000000000 2>&1); rc=$?
