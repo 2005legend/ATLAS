@@ -302,21 +302,39 @@ def _requeue_expired(c: sqlite3.Connection, sid: Optional[int] = None) -> None:
                       {"task_id": r["id"], "attempts": r["attempts"]})
 
 
-def interrupt_inflight() -> int:
-    """After a restart, tasks that were claimed or running are marked interrupted and never re-run."""
+def _interrupt_rows(c: sqlite3.Connection) -> int:
     interrupted = 0
-    with tx() as c:
-        rows = c.execute("SELECT * FROM tasks WHERE state IN ('claimed','running')").fetchall()
-        for r in rows:
-            c.execute("UPDATE tasks SET state='interrupted', error=?, claim_token=NULL, claim_expires_at=NULL,"
-                      " finished_at=?, updated_at=? WHERE id=?",
-                      ("service restarted while the task was in flight", now_iso(), now_iso(), r["id"]))
-            add_event(c, r["session_id"], "task.interrupted", "system",
-                      {"task_id": r["id"], "from": r["state"]})
-            interrupted += 1
-        c.execute("UPDATE agents SET state='stopped', finished_at=? WHERE state IN ('spawned','idle','busy')",
-                  (now_iso(),))
+    cols = {row[1] for row in c.execute("PRAGMA table_info(tasks)")}
+    has_review = "review_state" in cols
+    has_exec = "execution_id" in cols and c.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='executions'").fetchone() is not None
+    rows = c.execute("SELECT * FROM tasks WHERE state IN ('claimed','running')").fetchall()
+    for r in rows:
+        if has_review and r["review_state"] == "pending":
+            continue  # executed and awaiting review: there is no worker and nothing to interrupt
+        if has_exec and r["execution_id"] is not None:
+            ex = c.execute("SELECT state FROM executions WHERE id=?", (r["execution_id"],)).fetchone()
+            if ex is not None and ex["state"] in ("queued", "running"):
+                continue  # reconciliation or the poller owns this execution
+        c.execute("UPDATE tasks SET state='interrupted', error=?, claim_token=NULL, claim_expires_at=NULL,"
+                  " finished_at=?, updated_at=? WHERE id=?",
+                  ("service restarted while the task was in flight", now_iso(), now_iso(), r["id"]))
+        add_event(c, r["session_id"], "task.interrupted", "system",
+                  {"task_id": r["id"], "from": r["state"]})
+        interrupted += 1
+    c.execute("UPDATE agents SET state='stopped', finished_at=? WHERE state IN ('spawned','idle','busy')",
+              (now_iso(),))
     return interrupted
+
+
+def interrupt_inflight(c: Optional[sqlite3.Connection] = None) -> int:
+    """After a restart, claim-based tasks that were in flight are marked interrupted and never re-run.
+    Review-pending tasks and tasks owned by a queued/running execution are left for reconciliation.
+    Pass a connection only when the caller already owns the transaction."""
+    if c is not None:
+        return _interrupt_rows(c)
+    with tx() as conn:
+        return _interrupt_rows(conn)
 
 
 # ---------- API ----------
