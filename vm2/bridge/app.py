@@ -26,6 +26,7 @@ from typing import Literal
 from fastapi import Depends, FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field, field_validator
 
+import api_jobs  # M2: /jobs router
 import jobs  # M2: engineering scheduler
 import store  # M2: additive schema, shared slots, job events
 
@@ -276,17 +277,22 @@ def run_task(row: sqlite3.Row) -> None:
            error=err, finished_at=time.time(), artifact_references=json.dumps(refs))
 
 
+def legacy_step(sconn: sqlite3.Connection) -> sqlite3.Row | None:
+    """One decision of the legacy worker: the globally OLDEST queued job, and only if it is a legacy job and
+    store.claim_slot (the single slot authority, shared with the engineering scheduler) grants a slot.
+    Returns the claimed row, or None to wait; it never skips ahead of an engineering job."""
+    row = store.next_queued(sconn)
+    if row is None or row["kind"] != "legacy" or not store.claim_slot(sconn, row["task_id"]):
+        return None
+    return row
+
+
 def worker() -> None:
-    """Legacy worker. Takes only the globally OLDEST queued job, and only if it is a legacy job and
-    store.claim_slot (the single slot authority, shared with the engineering scheduler) grants a slot."""
     sconn = store.connect(DB_PATH)
     while True:
-        row = store.next_queued(sconn)
+        row = legacy_step(sconn)
         if row is None:
-            time.sleep(2)
-            continue
-        if row["kind"] != "legacy" or not store.claim_slot(sconn, row["task_id"]):
-            time.sleep(1)  # an engineering job is at the head, or both slots are busy: wait, never skip ahead
+            time.sleep(1)
             continue
         try:
             run_task(row)
@@ -297,6 +303,7 @@ def worker() -> None:
 # ---------- routes ----------
 app = FastAPI(title="DSH delegation bridge", version="1.0")
 SCHED = jobs.Scheduler(ROOT, DB_PATH, lambda *a, **k: ctl(*a, **k))  # late-bound ctl: tests can monkeypatch it
+app.include_router(api_jobs.build_router(SCHED, auth, ROOT, lambda *a, **k: ctl(*a, **k), rate_limit=rate_limit))
 
 
 @app.on_event("startup")
@@ -304,7 +311,8 @@ def _startup() -> None:
     for d in (RESULTS, LOGS, ROOT / "inbox", ROOT / "workspaces", ROOT / "snapshots", ROOT / "jobs"):
         d.mkdir(parents=True, exist_ok=True)
     init_db()
-    threading.Thread(target=worker, daemon=True, name="dsh-worker").start()
+    if os.environ.get("BRIDGE_LEGACY_WORKER", "1") != "0":  # tests drive legacy_step() themselves
+        threading.Thread(target=worker, daemon=True, name="dsh-worker").start()
     SCHED.reconcile_startup()
     if os.environ.get("BRIDGE_SCHEDULER", "1") != "0":  # tests drive tick_once() themselves
         SCHED.start()
