@@ -13,7 +13,7 @@ import threading
 import time
 from pathlib import Path
 
-_tmp = Path(tempfile.mkdtemp())
+_tmp = Path(os.environ.get("ENG_ROOT") or tempfile.mkdtemp())
 (_tmp / "token").write_text("eng-test-token\n")
 os.environ["ENG_ROOT"] = str(_tmp)
 
