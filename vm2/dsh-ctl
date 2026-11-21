@@ -13,25 +13,55 @@ Usage (as root, normally `sudo -n /usr/local/sbin/dsh-ctl ...` from user dsh-bri
   list    <task_id>            regular files in the workspace: "<path>\\t<size>" per line
   read    <task_id> <path>     print one workspace file (path checked to stay inside)
   diff    <task_id>            git diff of the workspace against its input commit
+
+M2 engineering workspaces (job ids `eng-<hex>`; JSON on stdout):
+  workspace-create  <job>      private shallow bare repo + linked worktree from inbox/<job>/workspace.json
+  workspace-verify  <job> [--initial]   git checks inside the sandbox (initial: also scratch commit + reset)
+  workspace-recover <job>      rebuild repo + worktree from snapshots/<job>/ and verify
+  snapshot          <job>      changes.diff + untracked.tar + manifest.json into snapshots/<job>/
+Exit codes for workspace commands: 0 ok, 2 invalid input, 3 repo unavailable, 4 branch missing,
+5 commit unreachable/missing, 6 git failure, 7 collision, 8 unrecoverable, 10 verify failed.
+
+Test mode: DSH_CTL_TEST_ROOT=<dir> is honoured only when NOT running as root; git then runs as the calling
+user, nothing is chowned, the allowlist is <dir>/etc/repos.json and sources live under <dir>/srv.
 """
+import hashlib
+import io
+import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import tarfile
+import time
 from pathlib import Path
 
 RUNNER = "dsh-runner"
-WORKSPACES = Path("/data/dsh/workspaces")
-HOMES = Path("/data/dsh/homes")
-INBOX = Path("/data/dsh/inbox")
+BRIDGE_USER = "dsh-bridge"
+TEST_MODE = os.geteuid() != 0 and bool(os.environ.get("DSH_CTL_TEST_ROOT"))
+ROOT = Path(os.environ["DSH_CTL_TEST_ROOT"]).resolve() if TEST_MODE else Path("/data/dsh")
+WORKSPACES = ROOT / "workspaces"
+HOMES = ROOT / "homes"
+INBOX = ROOT / "inbox"
+SNAPSHOTS = ROOT / "snapshots"
+REPOS_JSON = ROOT / "etc" / "repos.json" if TEST_MODE else Path("/etc/dsh/bridge/repos.json")
+REPO_ROOT = ROOT / "srv" if TEST_MODE else Path("/srv/atlas/repos")
+GITCONFIG = "/dev/null" if TEST_MODE else "/etc/dsh/bridge/gitconfig"  # root-owned; safe.directory for sources
 CONFIG = Path("/etc/dsh/cordis.patch.yml")
 ENV_FILE = Path("/etc/dsh/runner.env")
 DSH_BIN = "/opt/npm/bin/dsh"
 TASK_RE = re.compile(r"^task-[0-9a-f]{12}$")
+JOB_RE = re.compile(r"^(task|eng)-[0-9a-f]{12,64}$")
 PATH_RE = re.compile(r"^(?!/)(?!.*\.\.)[A-Za-z0-9._/\-]{1,200}$")
+REF_RE = re.compile(r"^(?!-)(?!.*\.\.)(?!.*//)[A-Za-z0-9._/\-]{1,200}(?<![./])$")
+SHA_RE = re.compile(r"^[0-9a-f]{7,40}$")
 SKIP = {".git", "__pycache__", ".pytest_cache", "node_modules", ".venv"}
 MAX_READ = 200_001
+MAX_UNTRACKED_FILES = 2000
+MAX_UNTRACKED_BYTES = 200 * 1024 * 1024
+WORKER_IDENTITY = (("user.name", "ATLAS worker"), ("user.email", "atlas-worker@atlas.local"),
+                   ("commit.gpgsign", "false"), ("advice.detachedHead", "false"), ("gc.auto", "0"))
 
 
 def die(msg: str, code: int = 2) -> None:
@@ -45,7 +75,15 @@ def task_arg(i: int) -> str:
     return sys.argv[i]
 
 
+def job_arg(i: int) -> str:
+    if len(sys.argv) <= i or not JOB_RE.match(sys.argv[i]):
+        die("invalid job id")
+    return sys.argv[i]
+
+
 def as_runner(*cmd: str, **kw) -> subprocess.CompletedProcess:
+    if TEST_MODE:
+        return subprocess.run(list(cmd), capture_output=True, **kw)
     return subprocess.run(["runuser", "-u", RUNNER, "--", *cmd], capture_output=True, **kw)
 
 
@@ -62,6 +100,23 @@ def read_nofollow(path: Path) -> bytes:
 def git(ws: Path, *args: str) -> subprocess.CompletedProcess:
     return as_runner("git", "-C", str(ws), "-c", "safe.directory=*", "-c", "user.name=dsh-bridge",
                      "-c", "user.email=dsh-bridge@localhost", *args, text=True)
+
+
+def sandbox_props(binds: str, workdir: str, timeout: int, secrets: bool) -> list[str]:
+    """The one sandbox property block, shared by `run` and the M2 units so they cannot drift."""
+    props = [
+        "-p", f"User={RUNNER}", "-p", f"Group={RUNNER}",
+        "-p", "NoNewPrivileges=yes", "-p", "PrivateTmp=yes", "-p", "PrivateDevices=yes",
+        "-p", "ProtectHome=yes", "-p", "ProtectSystem=strict",
+        "-p", "ProtectKernelTunables=yes", "-p", "ProtectKernelModules=yes", "-p", "ProtectControlGroups=yes",
+        "-p", "RestrictSUIDSGID=yes", "-p", "LockPersonality=yes",
+        "-p", "TemporaryFileSystem=/data", "-p", f"BindPaths={binds}",
+        "-p", f"WorkingDirectory={workdir}",
+    ]
+    if secrets:
+        props += ["-p", f"EnvironmentFile={ENV_FILE}"]
+    props += ["-p", "MemoryMax=2G", "-p", "CPUQuota=300%", "-p", "TasksMax=512", "-p", f"RuntimeMaxSec={timeout}"]
+    return props
 
 
 def prepare(task: str) -> None:
@@ -100,17 +155,8 @@ def run(task: str, timeout: int) -> int:
     unit = f"dsh-{task}"
     cmd = [
         "systemd-run", "--quiet", "--wait", "--pipe", "--collect", f"--unit={unit}",
-        "-p", f"User={RUNNER}", "-p", f"Group={RUNNER}",
-        "-p", "NoNewPrivileges=yes", "-p", "PrivateTmp=yes", "-p", "PrivateDevices=yes",
-        "-p", "ProtectHome=yes", "-p", "ProtectSystem=strict",
-        "-p", "ProtectKernelTunables=yes", "-p", "ProtectKernelModules=yes", "-p", "ProtectControlGroups=yes",
-        "-p", "RestrictSUIDSGID=yes", "-p", "LockPersonality=yes",
-        "-p", "TemporaryFileSystem=/data", "-p", f"BindPaths={ws} {home}",
-        "-p", f"WorkingDirectory={ws}",
-        "-p", f"EnvironmentFile={ENV_FILE}",
+        *sandbox_props(f"{ws} {home}", str(ws), timeout, secrets=True),
         "-p", f"Environment=HOME={home} DSH_HOME={home} PATH=/opt/npm/bin:/usr/local/bin:/usr/bin:/bin",
-        "-p", "MemoryMax=2G", "-p", "CPUQuota=300%", "-p", "TasksMax=512",
-        "-p", f"RuntimeMaxSec={timeout}",
         "/bin/sh", "-c", f'exec {DSH_BIN} headless "$(cat "$HOME/prompt.txt")"',
     ]
     return subprocess.run(cmd).returncode
@@ -133,8 +179,335 @@ def resolve(task: str, rel: str) -> Path:
     return target
 
 
+# ======================= M2 engineering workspaces =======================
+class CtlError(Exception):
+    def __init__(self, code: int, kind: str, detail: str = ""):
+        super().__init__(detail or kind)
+        self.code, self.kind, self.detail = code, kind, detail
+
+
+def emit(obj: dict) -> None:
+    print(json.dumps(obj, sort_keys=True))
+
+
+def wgit(ws: Path, *args: str, cwd: Path | None = None, input_bytes: bytes | None = None,
+         env_extra: dict | None = None) -> subprocess.CompletedProcess:
+    """Git as dsh-runner for a workspace: no system/global config except the root-owned source allowlist,
+    safe.directory limited to this workspace (and the read-only sources)."""
+    env = ["GIT_CONFIG_NOSYSTEM=1", f"GIT_CONFIG_GLOBAL={GITCONFIG}", f"HOME={ws}", "GIT_TERMINAL_PROMPT=0",
+           "LC_ALL=C"]
+    env += [f"{k}={v}" for k, v in (env_extra or {}).items()]
+    cmd = ["env", *env, "git", "-c", f"safe.directory={ws}", "-c", f"safe.directory={ws}/tree",
+           "-c", f"safe.directory={ws}/repo.git"]
+    if cwd is not None:
+        cmd += ["-C", str(cwd)]
+    return as_runner(*cmd, *args, input=input_bytes)
+
+
+def ok_or(r: subprocess.CompletedProcess, code: int, kind: str) -> subprocess.CompletedProcess:
+    if r.returncode != 0:
+        raise CtlError(code, kind, (r.stderr or b"").decode(errors="replace").strip()[-400:])
+    return r
+
+
+def out(r: subprocess.CompletedProcess) -> str:
+    return (r.stdout or b"").decode(errors="replace").strip()
+
+
+def safe_rmtree(path: Path, parent: Path) -> None:
+    """Delete exactly one job directory: realpath must be a direct child of `parent`."""
+    real = Path(os.path.realpath(path))
+    if real.parent != Path(os.path.realpath(parent)) or not JOB_RE.match(real.name):
+        raise CtlError(2, "unsafe_delete", str(path))
+    if real.exists():
+        shutil.rmtree(real)
+
+
+def chown_runner(path: Path) -> None:
+    if not TEST_MODE:
+        subprocess.run(["chown", "-R", f"{RUNNER}:{RUNNER}", str(path)], check=True)
+
+
+def allowlist() -> dict:
+    try:
+        data = json.loads(REPOS_JSON.read_text())
+    except (OSError, ValueError):
+        return {}
+    repos = data.get("repos", {}) if isinstance(data, dict) else {}
+    return {k: v for k, v in repos.items() if isinstance(k, str) and isinstance(v, str)}
+
+
+def validate_spec(spec: dict) -> dict:
+    if not isinstance(spec, dict):
+        raise CtlError(2, "invalid_input", "workspace.json must be an object")
+    key, branch, base = spec.get("repo_key"), spec.get("branch"), spec.get("base_branch")
+    commit, depth = spec.get("base_commit"), spec.get("max_depth", 400)
+    if not isinstance(key, str) or not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,40}", key):
+        raise CtlError(2, "invalid_input", "repo_key")
+    for name, val in (("branch", branch), ("base_branch", base)):
+        if not isinstance(val, str) or not REF_RE.match(val) or val.endswith(".lock"):
+            raise CtlError(2, "invalid_input", name)
+    if commit is not None and (not isinstance(commit, str) or not SHA_RE.match(commit)):
+        raise CtlError(2, "invalid_input", "base_commit")
+    if not isinstance(depth, int) or not 1 <= depth <= 5000:
+        raise CtlError(2, "invalid_input", "max_depth")
+    allowed = allowlist()
+    if key not in allowed:
+        raise CtlError(3, "repo_unavailable", f"repo_key {key!r} is not allowlisted")
+    src = Path(os.path.realpath(allowed[key]))
+    if Path(os.path.realpath(REPO_ROOT)) not in src.parents or not (src / "HEAD").is_file():
+        raise CtlError(3, "repo_unavailable", "source repository missing or outside the repo root")
+    if spec.get("repo_url") not in (None, allowed[key]):
+        raise CtlError(3, "repo_unavailable", "repo_url does not match the allowlist")
+    return {"repo_key": key, "repo_url": allowed[key], "src": src, "base_branch": base, "base_commit": commit,
+            "branch": branch, "max_depth": depth}
+
+
+def build_repo(ws: Path, s: dict) -> str:
+    """Create ws/repo.git per the spec's strategies; returns the resolved base commit."""
+    url, repo = f"file://{s['src']}", ws / "repo.git"
+    if s["base_commit"] is None:
+        r = wgit(ws, "clone", "-q", "--bare", "--depth", "1", "--single-branch", "--branch", s["base_branch"],
+                 url, str(repo))
+        if r.returncode != 0:
+            err = (r.stderr or b"").decode(errors="replace")
+            if "not found" in err or "Remote branch" in err:
+                raise CtlError(4, "base_branch_missing", s["base_branch"])
+            raise CtlError(6, "git_failure", err.strip()[-400:])
+        return out(ok_or(wgit(ws, "--git-dir", str(repo), "rev-parse", "HEAD^{commit}"), 6, "git_failure"))
+    ok_or(wgit(ws, "init", "-q", "--bare", str(repo)), 6, "git_failure")
+    g = lambda *a: wgit(ws, "--git-dir", str(repo), *a)  # noqa: E731
+    ok_or(g("remote", "add", "origin", url), 6, "git_failure")
+    sha = s["base_commit"]
+    if len(sha) == 40 and g("fetch", "-q", "--depth", "1", "origin", sha).returncode == 0:
+        return out(ok_or(g("rev-parse", f"{sha}^{{commit}}"), 5, "base_commit_unreachable"))
+    if g("fetch", "-q", "--depth", "1", "origin", f"refs/heads/{s['base_branch']}").returncode != 0:
+        raise CtlError(4, "base_branch_missing", s["base_branch"])
+    depth, step = 1, 50
+    while g("cat-file", "-e", f"{sha}^{{commit}}").returncode != 0:
+        if depth >= s["max_depth"]:
+            raise CtlError(5, "base_commit_unreachable", f"{sha} not within {s['max_depth']} commits")
+        step = min(step, s["max_depth"] - depth)
+        if g("fetch", "-q", f"--deepen={step}", "origin", f"refs/heads/{s['base_branch']}").returncode != 0:
+            raise CtlError(5, "base_commit_unreachable", sha)
+        depth, step = depth + step, step * 2
+    resolved = out(ok_or(g("rev-parse", f"{sha}^{{commit}}"), 5, "base_commit_missing"))
+    if g("merge-base", "--is-ancestor", resolved, "FETCH_HEAD").returncode != 0:
+        raise CtlError(5, "base_commit_unreachable", f"{sha} is not an ancestor of {s['base_branch']}")
+    return resolved
+
+
+def write_atomic(path: Path, data: bytes, owner: str | None, mode: int) -> None:
+    tmp = path.with_name(f".{path.name}.tmp")
+    with open(tmp, "wb") as f:
+        f.write(data)
+    os.chmod(tmp, mode)
+    if owner and not TEST_MODE:
+        shutil.chown(tmp, owner, owner)
+    os.replace(tmp, path)
+
+
+def create_workspace(job: str, s: dict) -> dict:
+    ws = WORKSPACES / job
+    ws.mkdir(mode=0o700, parents=False)
+    chown_runner(ws)
+    repo, tree = ws / "repo.git", ws / "tree"
+    resolved = build_repo(ws, s)
+    g = lambda *a: wgit(ws, "--git-dir", str(repo), *a)  # noqa: E731
+    g("remote", "remove", "origin")  # no remote afterwards: nothing can be pushed anywhere
+    for k, v in WORKER_IDENTITY:
+        ok_or(g("config", k, v), 6, "git_failure")
+    ok_or(g("worktree", "add", "-q", "--detach", str(tree), resolved), 6, "git_failure")
+    ok_or(wgit(ws, "switch", "-q", "-c", s["branch"], cwd=tree), 6, "git_failure")
+    meta = {"job": job, "repo_key": s["repo_key"], "repo_url": s["repo_url"], "base_branch": s["base_branch"],
+            "base_commit_requested": s["base_commit"], "base_commit_resolved": resolved, "branch": s["branch"],
+            "path": str(ws), "state": "created", "created_at": time.time(), "error": None}
+    write_atomic(ws / "workspace.json", json.dumps(meta, indent=1).encode(), owner=RUNNER, mode=0o600)
+    chown_runner(ws)
+    return meta
+
+
+def workspace_create(job: str) -> int:
+    ws = WORKSPACES / job
+    try:
+        inbox_spec = INBOX / job / "workspace.json"
+        if inbox_spec.is_symlink() or not inbox_spec.is_file():
+            raise CtlError(2, "invalid_input", "missing inbox workspace.json")
+        try:
+            spec = json.loads(read_nofollow(inbox_spec))
+        except ValueError:
+            raise CtlError(2, "invalid_input", "workspace.json is not JSON")
+        s = validate_spec(spec)
+        if ws.exists() or ws.is_symlink():
+            raise CtlError(7, "workspace_collision", str(ws))
+        meta = create_workspace(job, s)
+        emit({"ok": True, **meta})
+        return 0
+    except CtlError as e:
+        if e.code != 7:
+            try:
+                safe_rmtree(ws, WORKSPACES)
+            except (CtlError, OSError):
+                pass
+        emit({"ok": False, "job": job, "state": "failed", "error": e.kind, "detail": e.detail})
+        return e.code
+
+
+VERIFY_SH = r"""
+printf 'git_dir=%s\n' "$(git rev-parse --absolute-git-dir 2>/dev/null)"
+git status --porcelain=v2 >/dev/null 2>&1 && echo status=ok || echo status=fail
+printf 'branch=%s\n' "$(git branch --show-current 2>/dev/null)"
+printf 'head=%s\n' "$(git rev-parse HEAD 2>/dev/null)"
+printf 'dirty=%s\n' "$(git status --porcelain 2>/dev/null | wc -l)"
+if [ "$INITIAL" = 1 ]; then
+  git commit -q --allow-empty -m atlas-probe >/dev/null 2>&1 && printf 'probe=%s\n' "$(git log -1 --format=%s)"
+  git reset -q --hard "$BASE" >/dev/null 2>&1 && printf 'reset=%s\n' "$(git rev-parse HEAD)"
+fi
+"""
+
+
+def workspace_verify(job: str, initial: bool) -> int:
+    ws, tree = WORKSPACES / job, WORKSPACES / job / "tree"
+    try:
+        meta = json.loads((ws / "workspace.json").read_text())
+    except (OSError, ValueError):
+        emit({"ok": False, "job": job, "errors": ["workspace_missing"]})
+        return 10
+    env = {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "HOME": str(ws), "LC_ALL": "C",
+           "INITIAL": "1" if initial else "0", "BASE": meta.get("base_commit_resolved", "")}
+    if not tree.is_dir():
+        res = subprocess.CompletedProcess([], 1, "", "")
+    elif TEST_MODE:
+        res = subprocess.run(["sh", "-c", VERIFY_SH], cwd=tree, capture_output=True, text=True,
+                             env={**env, "PATH": os.environ.get("PATH", "/usr/bin:/bin")})
+    else:  # inside a short-lived unit with the same sandbox as the worker (no secrets)
+        res = subprocess.run(["systemd-run", "--quiet", "--wait", "--pipe", "--collect",
+                              f"--unit=dsh-verify-{job}", *sandbox_props(str(ws), str(tree), 60, secrets=False),
+                              "-p", "Environment=" + " ".join(f"{k}={v}" for k, v in env.items()) +
+                              " PATH=/usr/local/bin:/usr/bin:/bin", "/bin/sh", "-c", VERIFY_SH],
+                             capture_output=True, text=True)
+    kv = dict(line.split("=", 1) for line in (res.stdout or "").splitlines() if "=" in line)
+    errors = []
+    gd = kv.get("git_dir", "")
+    if not gd or Path(os.path.realpath(ws)) not in Path(os.path.realpath(gd)).parents:
+        errors.append("git_dir_outside_workspace")
+    if kv.get("status") != "ok":
+        errors.append("status_failed")
+    if kv.get("branch") != meta.get("branch"):
+        errors.append("wrong_branch")
+    if initial:
+        if kv.get("head") != meta.get("base_commit_resolved"):
+            errors.append("head_not_base")
+        if kv.get("probe") != "atlas-probe" or kv.get("reset") != meta.get("base_commit_resolved"):
+            errors.append("scratch_commit_failed")
+    result = {"ok": not errors, "job": job, "branch": kv.get("branch"), "head": kv.get("head"),
+              "base": meta.get("base_commit_resolved"), "git_dir": gd, "worktree": str(tree),
+              "clean": kv.get("dirty", "1").strip() == "0", "in_sandbox": not TEST_MODE, "errors": errors}
+    emit(result)
+    return 0 if result["ok"] else 10
+
+
+def _empty_tar() -> bytes:
+    buf = io.BytesIO()
+    tarfile.open(fileobj=buf, mode="w").close()
+    return buf.getvalue()
+
+
+def snapshot(job: str) -> int:
+    ws, tree, snap = WORKSPACES / job, WORKSPACES / job / "tree", SNAPSHOTS / job
+    try:
+        meta = json.loads((ws / "workspace.json").read_text())
+        base = meta["base_commit_resolved"]
+        if not tree.is_dir():
+            raise CtlError(10, "workspace_missing")
+        idx = ws / ".snapshot-index"
+        ienv = {"GIT_INDEX_FILE": str(idx)}  # isolated index: the worker's own index is never touched
+        try:
+            ok_or(wgit(ws, "read-tree", "HEAD", cwd=tree, env_extra=ienv), 6, "git_failure")
+            ok_or(wgit(ws, "add", "-A", cwd=tree, env_extra=ienv), 6, "git_failure")
+            diff = ok_or(wgit(ws, "diff", "--cached", "--binary", base, cwd=tree, env_extra=ienv),
+                         6, "git_failure").stdout
+        finally:
+            as_runner("rm", "-f", str(idx))
+        names = [p for p in out(ok_or(wgit(ws, "ls-files", "-z", "--others", "--exclude-standard", cwd=tree),
+                                      6, "git_failure")).split("\0") if p]
+        if len(names) > MAX_UNTRACKED_FILES:
+            raise CtlError(6, "untracked_limit", f"{len(names)} files")
+        if names:
+            tar_bytes = ok_or(as_runner("tar", "-C", str(tree), "-cf", "-", "--null", "--no-recursion", "-T", "-",
+                                        input=("\0".join(names) + "\0").encode()), 6, "tar_failure").stdout
+        else:
+            tar_bytes = _empty_tar()
+        if len(tar_bytes) > MAX_UNTRACKED_BYTES:
+            raise CtlError(6, "untracked_limit", f"{len(tar_bytes)} bytes")
+        head = out(ok_or(wgit(ws, "rev-parse", "HEAD", cwd=tree), 6, "git_failure"))
+        status = ok_or(wgit(ws, "--no-optional-locks", "status", "--porcelain=v2", "-z", cwd=tree), 6,
+                       "git_failure").stdout
+        manifest = {k: meta.get(k) for k in ("repo_key", "repo_url", "base_branch", "base_commit_requested",
+                                             "base_commit_resolved", "branch")}
+        manifest.update({"job": job, "head": head, "status_sha256": hashlib.sha256(status).hexdigest(),
+                         "untracked_files": len(names), "diff_bytes": len(diff),
+                         "changes_sha256": hashlib.sha256(diff).hexdigest(),
+                         "untracked_sha256": hashlib.sha256(tar_bytes).hexdigest(), "snapshot_at": time.time()})
+        snap.mkdir(mode=0o750, parents=True, exist_ok=True)
+        if not TEST_MODE:
+            shutil.chown(snap, BRIDGE_USER, BRIDGE_USER)
+        for name, data in (("changes.diff", diff), ("untracked.tar", tar_bytes),
+                           ("manifest.json", json.dumps(manifest, indent=1).encode())):
+            write_atomic(snap / name, data, owner=BRIDGE_USER, mode=0o640)
+        emit({"ok": True, **manifest, "path": str(snap)})
+        return 0
+    except (CtlError, OSError, KeyError, ValueError) as e:
+        code, kind = (e.code, e.kind) if isinstance(e, CtlError) else (6, type(e).__name__)
+        emit({"ok": False, "job": job, "error": kind, "detail": str(e)[-400:]})
+        return code
+
+
+def _check_tar(data: bytes) -> None:
+    with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as t:
+        for m in t.getmembers():
+            p = Path(m.name)
+            if p.is_absolute() or ".." in p.parts or ".git" in p.parts or not (m.isfile() or m.isdir()):
+                raise CtlError(8, "unrecoverable", f"unsafe tar member {m.name!r}")
+
+
+def workspace_recover(job: str) -> int:
+    ws, snap = WORKSPACES / job, SNAPSHOTS / job
+    try:
+        try:
+            manifest = json.loads((snap / "manifest.json").read_bytes())
+            diff = (snap / "changes.diff").read_bytes()
+            tar_bytes = (snap / "untracked.tar").read_bytes()
+        except (OSError, ValueError) as e:
+            raise CtlError(8, "unrecoverable", f"snapshot incomplete: {e}")
+        if (hashlib.sha256(diff).hexdigest() != manifest.get("changes_sha256")
+                or hashlib.sha256(tar_bytes).hexdigest() != manifest.get("untracked_sha256")):
+            raise CtlError(8, "unrecoverable", "snapshot checksum mismatch")
+        _check_tar(tar_bytes)
+        s = validate_spec({"repo_key": manifest.get("repo_key"), "repo_url": manifest.get("repo_url"),
+                           "base_branch": manifest.get("base_branch"),
+                           "base_commit": manifest.get("base_commit_resolved"), "branch": manifest.get("branch"),
+                           "max_depth": 5000})
+        safe_rmtree(ws, WORKSPACES)
+        meta = create_workspace(job, s)
+        tree = ws / "tree"
+        if diff.strip():
+            ok_or(wgit(ws, "apply", "--binary", "--whitespace=nowarn", "-", cwd=tree, input_bytes=diff),
+                  8, "unrecoverable")
+        if manifest.get("untracked_files"):
+            ok_or(as_runner("tar", "-C", str(tree), "-xf", "-", "--no-same-owner", input=tar_bytes),
+                  8, "unrecoverable")
+        meta.update(state="retained", recovered_at=time.time())
+        write_atomic(ws / "workspace.json", json.dumps(meta, indent=1).encode(), owner=RUNNER, mode=0o600)
+        emit({"ok": True, "job": job, "state": "retained", "base_commit_resolved": meta["base_commit_resolved"]})
+        return 0
+    except CtlError as e:
+        emit({"ok": False, "job": job, "state": "unrecoverable", "error": e.kind, "detail": e.detail})
+        return 8
+
+
 def main() -> None:
-    if os.geteuid() != 0:
+    if os.geteuid() != 0 and not TEST_MODE:
         die("must run as root (via sudo)")
     op = sys.argv[1] if len(sys.argv) > 1 else ""
     if op == "prepare":
@@ -149,8 +522,8 @@ def main() -> None:
         stop(task_arg(2))
     elif op == "list":
         ws = WORKSPACES / task_arg(2)
-        out = as_runner("find", str(ws), "-type", "f", "-printf", "%P\t%s\n", text=True).stdout
-        for line in sorted(out.splitlines()):
+        listing = as_runner("find", str(ws), "-type", "f", "-printf", "%P\t%s\n", text=True).stdout
+        for line in sorted(listing.splitlines()):
             if line and not any(p in SKIP for p in Path(line.split("\t")[0]).parts):
                 print(line)
     elif op == "read":
@@ -161,8 +534,17 @@ def main() -> None:
         ws = WORKSPACES / task_arg(2)
         git(ws, "add", "-A")
         print(git(ws, "diff", "--cached", "HEAD").stdout, end="")
+    elif op == "workspace-create":
+        sys.exit(workspace_create(job_arg(2)))
+    elif op == "workspace-verify":
+        sys.exit(workspace_verify(job_arg(2), initial="--initial" in sys.argv[3:]))
+    elif op == "workspace-recover":
+        sys.exit(workspace_recover(job_arg(2)))
+    elif op == "snapshot":
+        sys.exit(snapshot(job_arg(2)))
     else:
-        die("usage: dsh-ctl prepare|run|stop|list|read|diff <task_id> [...]")
+        die("usage: dsh-ctl prepare|run|stop|list|read|diff <task_id> [...] | "
+            "workspace-create|workspace-verify|workspace-recover|snapshot <job>")
 
 
 if __name__ == "__main__":
