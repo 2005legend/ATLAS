@@ -12,6 +12,7 @@ import time
 from typing import Any, Callable
 
 import bridge_client
+import diffs
 import executions
 
 MAX_TEXT = 3500
@@ -95,11 +96,13 @@ def ingest_logs(c, execution: Any, logs: dict, *, now: Callable[[], float] | Non
 
 class Poller:
     def __init__(self, bridge: bridge_client.BridgeClient, *, interval: float = DEFAULT_INTERVAL,
-                 max_backoff: float = MAX_BACKOFF, read: Callable | None = None,
-                 tx: Callable | None = None, now: Callable[[], float] | None = None):
+                 max_backoff: float = MAX_BACKOFF, diff_interval: float | None = 5.0,
+                 read: Callable | None = None, tx: Callable | None = None,
+                 now: Callable[[], float] | None = None):
         self.bridge = bridge
         self.interval = interval
         self.max_backoff = max_backoff
+        self.diff_interval = diff_interval
         self._read = read
         self._tx = tx
         self._now = now or time.monotonic
@@ -108,6 +111,8 @@ class Poller:
         self._lagged: set[int] = set()
         self._submitted: set[int] = set()
         self._windows: dict[int, dict] = {}
+        self._diff_at: dict[int, float] = {}
+        self._diff_digest: dict[int, str] = {}
         self._locks: dict[int, threading.Lock] = {}
         self._stop = threading.Event()
 
@@ -245,6 +250,34 @@ class Poller:
                     executions.apply_terminal(c, fresh, state, exit_code=view.get("exit_code"),
                                               error=view.get("error"))
                     self._submitted.discard(execution["id"])
+            self._poll_diff(execution)
+
+    def _poll_diff(self, execution) -> None:
+        """Every `diff_interval` seconds, fetch the worker's diff and emit one event per real change."""
+        if not self.diff_interval or not hasattr(self.bridge, "diff"):
+            return
+        now = self._now()
+        last = self._diff_at.get(execution["id"])
+        if last is not None and now - last < self.diff_interval:
+            return
+        self._diff_at[execution["id"]] = now
+        try:
+            view = self.bridge.diff(execution["job_id"], include_untracked=False)
+        except bridge_client.BridgeError:
+            return  # a missing or locked workspace shows up honestly in the diff routes
+        current = diffs.digest(view)
+        previous = self._diff_digest.get(execution["id"])
+        self._diff_digest[execution["id"]] = current
+        if previous is None or previous == current:
+            return
+        with self._tx_ctx() as c:
+            fresh = c.execute("SELECT * FROM executions WHERE id=?", (execution["id"],)).fetchone()
+            if fresh is None or fresh["state"] not in ("queued", "running", "completed"):
+                return
+            _app().add_event(c, execution["session_id"], "diff.updated", "bridge",
+                             {"execution_id": execution["id"], "task_id": execution["task_id"],
+                              "digest": current, "head": view.get("head"),
+                              "files": len(view.get("files") or [])})
 
     # ---------- loop ----------
     def stop(self) -> None:

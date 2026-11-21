@@ -27,12 +27,15 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Query, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
+import m2_schema
+
 ROOT = Path(os.environ.get("ENG_ROOT", "/data/eng"))
 DB_PATH = ROOT / "eng.db"
 TOKEN = (ROOT / "token").read_text().strip()
 DEFAULT_LEASE_S = 60
 TERMINAL = ("done", "failed", "cancelled")
 _lock = threading.Lock()
+_bridge = None  # bridge_client.BridgeClient once startup finds ENG_BRIDGE_URL
 
 
 # ---------- storage ----------
@@ -351,6 +354,8 @@ A = [Depends(auth)]
 @app.on_event("startup")
 def _startup() -> None:
     init_db()
+    with tx() as c:
+        m2_schema.ensure_m2_schema(c)
     interrupt_inflight()
 
 
@@ -819,3 +824,8 @@ async def stream_events(sid: int, after: int = Query(0, ge=0), last_event_id: Op
     return StreamingResponse(event_lines(sid, after), media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no",
                                       "Connection": "keep-alive"})
+
+
+from m2_routes import router as _m2_router
+
+app.include_router(_m2_router)
