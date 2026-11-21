@@ -19,8 +19,14 @@ M2 engineering workspaces (job ids `eng-<hex>`; JSON on stdout):
   workspace-verify  <job> [--initial]   git checks inside the sandbox (initial: also scratch commit + reset)
   workspace-recover <job>      rebuild repo + worktree from snapshots/<job>/ and verify
   snapshot          <job>      changes.diff + untracked.tar + manifest.json into snapshots/<job>/
+  start  <job> <timeout>       detached sandbox unit dsh-<job> (logs in jobs/<job>/, RemainAfterExit)
+  status <job>                 {active_state, sub_state, result, exit_code, started_monotonic} from systemd
+  stop   <eng-job>             stop the unit, wait up to 10 s, report; (legacy task-* ids behave as before)
+  diff-json <job> [--untracked]   structured git status/numstat/commits of the worktree
+  files-json <job>             bounded file listing (50 files, no .git)
 Exit codes for workspace commands: 0 ok, 2 invalid input, 3 repo unavailable, 4 branch missing,
-5 commit unreachable/missing, 6 git failure, 7 collision, 8 unrecoverable, 10 verify failed.
+5 commit unreachable/missing, 6 git failure, 7 collision, 8 unrecoverable, 9 index locked,
+10 verify failed, 11 unit exists, 12 unit refused to stop.
 
 Test mode: DSH_CTL_TEST_ROOT=<dir> is honoured only when NOT running as root; git then runs as the calling
 user, nothing is chowned, the allowlist is <dir>/etc/repos.json and sources live under <dir>/srv.
@@ -367,12 +373,17 @@ fi
 
 
 def workspace_verify(job: str, initial: bool) -> int:
+    result = verify_result(job, initial)
+    emit(result)
+    return 0 if result["ok"] else 10
+
+
+def verify_result(job: str, initial: bool) -> dict:
     ws, tree = WORKSPACES / job, WORKSPACES / job / "tree"
     try:
         meta = json.loads((ws / "workspace.json").read_text())
     except (OSError, ValueError):
-        emit({"ok": False, "job": job, "errors": ["workspace_missing"]})
-        return 10
+        return {"ok": False, "job": job, "errors": ["workspace_missing"]}
     env = {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "HOME": str(ws), "LC_ALL": "C",
            "INITIAL": "1" if initial else "0", "BASE": meta.get("base_commit_resolved", "")}
     if not tree.is_dir():
@@ -403,8 +414,7 @@ def workspace_verify(job: str, initial: bool) -> int:
     result = {"ok": not errors, "job": job, "branch": kv.get("branch"), "head": kv.get("head"),
               "base": meta.get("base_commit_resolved"), "git_dir": gd, "worktree": str(tree),
               "clean": kv.get("dirty", "1").strip() == "0", "in_sandbox": not TEST_MODE, "errors": errors}
-    emit(result)
-    return 0 if result["ok"] else 10
+    return result
 
 
 def _empty_tar() -> bytes:
@@ -463,6 +473,228 @@ def snapshot(job: str) -> int:
         return code
 
 
+JOBS = ROOT / "jobs"
+BAD_PATH_PARTS = {".git"}
+
+
+def unit_of(job: str) -> str:
+    return f"dsh-{job}.service"
+
+
+def unit_props(job: str) -> dict:
+    r = subprocess.run(["systemctl", "show", unit_of(job), "-p",
+                        "LoadState,ActiveState,SubState,Result,ExecMainStatus,ExecMainStartTimestampMonotonic"],
+                       capture_output=True, text=True)
+    return dict(line.split("=", 1) for line in r.stdout.splitlines() if "=" in line)
+
+
+def job_status(job: str) -> int:
+    p = unit_props(job)
+    loaded = p.get("LoadState", "not-found") != "not-found"
+    emit({"job": job, "loaded": loaded, "active_state": p.get("ActiveState", "inactive"),
+          "sub_state": p.get("SubState", "dead"), "result": p.get("Result", "") if loaded else "",
+          "exit_code": int(p["ExecMainStatus"]) if loaded and p.get("ExecMainStatus", "").isdigit() else None,
+          "started_monotonic": int(p.get("ExecMainStartTimestampMonotonic") or 0) if loaded else 0})
+    return 0
+
+
+def job_start(job: str, timeout: int) -> int:
+    ws, home, jd = WORKSPACES / job, HOMES / job, JOBS / job
+    if not job.startswith("eng-") or not 30 <= timeout <= 7200:
+        emit({"ok": False, "error": "invalid_input"})
+        return 2
+    if unit_props(job).get("LoadState", "not-found") != "not-found":
+        emit({"ok": False, "error": "unit_exists"})
+        return 11
+    v = verify_result(job, initial=False)
+    if not v["ok"]:
+        emit({"ok": False, "error": "workspace_not_verified", "errors": v["errors"]})
+        return 10
+    prompt = INBOX / job / "prompt.txt"
+    if prompt.is_symlink() or not prompt.is_file():
+        emit({"ok": False, "error": "missing_prompt"})
+        return 2
+    try:
+        home.mkdir(mode=0o700, parents=True, exist_ok=True)
+        chown_runner(home)
+        as_runner("cp", str(CONFIG), str(home / "cordis.patch.yml"), check=True)
+        as_runner("tee", str(home / "prompt.txt"), input=read_nofollow(prompt), check=True)
+        jd.mkdir(mode=0o750, parents=True, exist_ok=True)
+        for name in ("stdout.log", "stderr.log"):  # pre-created so systemd appends to bridge-readable files
+            (jd / name).touch(mode=0o640)
+            if not TEST_MODE:
+                shutil.chown(jd / name, BRIDGE_USER, BRIDGE_USER)
+        if not TEST_MODE:
+            shutil.chown(jd, BRIDGE_USER, BRIDGE_USER)
+        meta = {"job": job, "unit": unit_of(job), "timeout_s": timeout, "started_at": time.time(),
+                "stdout": str(jd / "stdout.log"), "stderr": str(jd / "stderr.log")}
+        write_atomic(jd / "meta.json", json.dumps(meta, indent=1).encode(), owner=BRIDGE_USER, mode=0o640)
+    except (OSError, subprocess.CalledProcessError) as e:
+        emit({"ok": False, "error": "start_setup_failed", "detail": str(e)[-300:]})
+        return 6
+    # Type=simple + RemainAfterExit: active/running while alive, active/exited on success (status stays queryable),
+    # failed on a non-zero exit or timeout. No --collect: a failed unit must keep its exit code until `stop`.
+    cmd = ["systemd-run", "--quiet", "--no-block", f"--unit=dsh-{job}",
+           "-p", "Type=simple", "-p", "RemainAfterExit=yes",
+           "-p", f"StandardOutput=append:{jd / 'stdout.log'}", "-p", f"StandardError=append:{jd / 'stderr.log'}",
+           *sandbox_props(f"{ws} {home}", str(ws / "tree"), timeout, secrets=True),
+           "-p", f"Environment=HOME={home} DSH_HOME={home} PATH=/opt/npm/bin:/usr/local/bin:/usr/bin:/bin",
+           "/bin/sh", "-c", f'exec {DSH_BIN} headless "$(cat "$HOME/prompt.txt")"']
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode != 0:
+        emit({"ok": False, "error": "systemd_run_failed", "detail": (r.stderr or "").strip()[-300:]})
+        return 6
+    emit({"ok": True, "job": job, "unit": unit_of(job), "timeout_s": timeout})
+    return 0
+
+
+def job_stop(job: str) -> int:
+    """Stop the unit (control-group kill), wait up to 10 s for inactive, report what systemd says."""
+    subprocess.run(["systemctl", "stop", unit_of(job)], capture_output=True)
+    deadline = time.time() + 10
+    while time.time() < deadline and unit_props(job).get("ActiveState") not in (None, "inactive", "failed"):
+        time.sleep(0.25)
+    state = unit_props(job).get("ActiveState", "inactive")
+    stopped = state in ("inactive", "failed")
+    if stopped:  # collect: drop the (possibly failed) unit so the name can never be confused with a live one
+        subprocess.run(["systemctl", "reset-failed", unit_of(job)], capture_output=True)
+        state = unit_props(job).get("ActiveState", "inactive")
+    emit({"job": job, "stopped": stopped, "active_state": state})
+    return 0 if stopped else 12
+
+
+def clean_rel(rel: str) -> str | None:
+    """A path git reported, or None if it must never be returned (absolute, .., NUL, backslash, .git)."""
+    if not rel or "\0" in rel or "\\" in rel or rel.startswith("/"):
+        return None
+    parts = Path(rel).parts
+    if any(p in ("..",) or p in BAD_PATH_PARTS for p in parts):
+        return None
+    return rel
+
+
+def parse_status_v2(raw: bytes) -> list[dict]:
+    """git status --porcelain=v2 -z -> [{path, old_path?, x, y, kind}] (kinds: tracked, renamed, untracked, unmerged)."""
+    items, parts, i = [], raw.decode("utf-8", "surrogateescape").split("\0"), 0
+    while i < len(parts):
+        rec = parts[i]
+        i += 1
+        if not rec or rec[0] in "#!":
+            continue
+        if rec[0] == "1":
+            f = rec.split(" ", 8)
+            items.append({"path": f[8], "x": f[1][0], "y": f[1][1], "kind": "tracked"})
+        elif rec[0] == "2":
+            f = rec.split(" ", 9)
+            items.append({"path": f[9], "old_path": parts[i], "x": f[1][0], "y": f[1][1], "kind": "renamed",
+                          "score": f[8]})
+            i += 1
+        elif rec[0] == "u":
+            f = rec.split(" ", 10)
+            items.append({"path": f[10], "x": f[1][0], "y": f[1][1], "kind": "unmerged"})
+        elif rec[0] == "?":
+            items.append({"path": rec[2:], "x": "?", "y": "?", "kind": "untracked"})
+    return items
+
+
+def parse_numstat(raw: bytes) -> dict:
+    """git diff --numstat -z -> {path: (additions|None, deletions|None)}; binary files are (None, None)."""
+    stats, parts, i = {}, raw.decode("utf-8", "surrogateescape").split("\0"), 0
+    while i < len(parts):
+        rec = parts[i]
+        i += 1
+        if not rec:
+            continue
+        a, d, path = rec.split("\t", 2)
+        if path == "":  # rename/copy: the next two NUL fields are old and new
+            old, path = parts[i], parts[i + 1]
+            i += 2
+        stats[path] = (None if a == "-" else int(a), None if d == "-" else int(d))
+    return stats
+
+
+def diff_json(job: str, with_untracked: bool) -> int:
+    ws, tree = WORKSPACES / job, WORKSPACES / job / "tree"
+    try:
+        meta = json.loads((ws / "workspace.json").read_text())
+        base = meta["base_commit_resolved"]
+    except (OSError, ValueError, KeyError):
+        emit({"ok": False, "error": "workspace_missing"})
+        return 10
+    if not tree.is_dir():
+        emit({"ok": False, "error": "workspace_missing"})
+        return 10
+
+    def g(*a):
+        for attempt in (0, 1):  # a worker holding .git/index.lock is transient: retry once
+            r = wgit(ws, "--no-optional-locks", *a, cwd=tree)
+            if r.returncode != 0 and b"index.lock" in (r.stderr or b""):
+                if attempt == 0:
+                    time.sleep(0.15)
+                    continue
+                raise CtlError(9, "index_locked")
+            return ok_or(r, 6, "git_failure")
+
+    try:
+        status = parse_status_v2(g("status", "--porcelain=v2", "-z", "--untracked-files=all").stdout)
+        stats = parse_numstat(g("diff", "--numstat", "-z", "--find-renames", "HEAD").stdout)
+        head = out(g("rev-parse", "HEAD"))
+        branch = out(g("branch", "--show-current"))
+        log = [c for c in out(g("log", "--format=%H%x09%an%x09%at%x09%s", f"{base}..HEAD")).split("\n") if c]
+        files, untracked, dropped = [], [], 0
+        for it in status:
+            path = clean_rel(it["path"])
+            old = clean_rel(it["old_path"]) if "old_path" in it else None
+            if path is None or ("old_path" in it and old is None):
+                dropped += 1
+                continue
+            if it["kind"] == "untracked":
+                untracked.append(path)
+                continue
+            letter = {"renamed": "R"}.get(it["kind"]) or (it["x"] if it["x"] != "." else it["y"])
+            a, d = stats.get(path, (0, 0))
+            rec = {"path": path, "status": letter, "staged": it["x"] not in ".?", "unstaged": it["y"] not in ".?",
+                   "additions": a, "deletions": d, "binary": a is None and d is None}
+            if old:
+                rec["old_path"] = old
+            files.append(rec)
+        result = {"ok": True, "job": job, "base": base, "head": head, "branch": branch, "ahead": len(log),
+                  "files": sorted(files, key=lambda f: f["path"]), "untracked": sorted(untracked),
+                  "commits": [dict(zip(("sha", "author", "time", "subject"), c.split("\t", 3))) for c in log],
+                  "dropped_unsafe_paths": dropped}
+        if with_untracked:
+            contents, real_tree = {}, os.path.realpath(tree)
+            for p in result["untracked"][:50]:
+                full = os.path.realpath(tree / p)
+                if os.path.commonpath([real_tree, full]) != real_tree or not os.path.isfile(full) or os.path.islink(tree / p):
+                    contents[p] = {"omitted": "not_a_regular_file"}
+                    continue
+                data = as_runner("head", "-c", "204801", "--", full).stdout
+                if b"\0" in data[:8192]:
+                    contents[p] = {"omitted": "binary"}
+                elif len(data) > 200_000:
+                    contents[p] = {"omitted": "too_large"}
+                else:
+                    contents[p] = {"text": data.decode("utf-8", "replace")}
+            result["untracked_contents"] = contents
+        emit(result)
+        return 0
+    except CtlError as e:
+        emit({"ok": False, "error": e.kind, "detail": e.detail})
+        return e.code
+
+
+def files_json(job: str) -> int:
+    tree = WORKSPACES / job / "tree"
+    prune = " -o ".join(f"-name {n}" for n in sorted(SKIP))
+    r = as_runner("sh", "-c", f"find {tree} \\( {prune} \\) -prune -o -type f -printf '%P\\t%s\\t%m\\n'", text=True)
+    rows = sorted(line.split("\t") for line in (r.stdout or "").splitlines() if line.count("\t") == 2)
+    rows = [x for x in rows if clean_rel(x[0])]
+    emit({"ok": r.returncode == 0, "job": job, "total": len(rows), "truncated": len(rows) > 50,
+          "files": [{"path": p, "size": int(s), "mode": m} for p, s, m in rows[:50]]})
+    return 0 if r.returncode == 0 else 6
+
+
 def _check_tar(data: bytes) -> None:
     with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as t:
         for m in t.getmembers():
@@ -519,6 +751,8 @@ def main() -> None:
             die("timeout must be 30-7200 s")
         sys.exit(run(t, timeout))
     elif op == "stop":
+        if len(sys.argv) > 2 and sys.argv[2].startswith("eng-"):
+            sys.exit(job_stop(job_arg(2)))
         stop(task_arg(2))
     elif op == "list":
         ws = WORKSPACES / task_arg(2)
@@ -542,9 +776,18 @@ def main() -> None:
         sys.exit(workspace_recover(job_arg(2)))
     elif op == "snapshot":
         sys.exit(snapshot(job_arg(2)))
+    elif op == "start":
+        t = int(sys.argv[3]) if len(sys.argv) > 3 and sys.argv[3].isdigit() else 0
+        sys.exit(job_start(job_arg(2), t))
+    elif op == "status":
+        sys.exit(job_status(job_arg(2)))
+    elif op == "diff-json":
+        sys.exit(diff_json(job_arg(2), with_untracked="--untracked" in sys.argv[3:]))
+    elif op == "files-json":
+        sys.exit(files_json(job_arg(2)))
     else:
-        die("usage: dsh-ctl prepare|run|stop|list|read|diff <task_id> [...] | "
-            "workspace-create|workspace-verify|workspace-recover|snapshot <job>")
+        die("usage: dsh-ctl prepare|run|stop|list|read|diff <task_id> [...] | workspace-create|workspace-verify|"
+            "workspace-recover|snapshot|start <timeout>|status|diff-json|files-json <job>")
 
 
 if __name__ == "__main__":

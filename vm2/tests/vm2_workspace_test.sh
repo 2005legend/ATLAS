@@ -102,5 +102,63 @@ rm -rf "$T/workspaces/$J1/tree"
 ctl workspace-verify "$J1" >/dev/null; rc=$?
 [ $rc = 10 ] && ok "verify fails when the worktree is missing" || bad "verify missing" "rc=$rc"
 
+# 12 diff-json: M / A / D / R / binary / untracked / commits, on a fresh worktree
+j=$(job); spec "$j" '{"repo_key":"fixture","base_branch":"main","base_commit":null,"branch":"atlas/1/diff","max_depth":400}'
+ctl workspace-create "$j" >/dev/null
+tr="$T/workspaces/$j/tree"
+printf 'def greet():\n    return "changed"\n' > "$tr/src/app.py"
+git -C "$tr" add src/app.py; git -C "$tr" commit -q -m "worker commit"   # one real commit ahead of base
+printf 'again\n' >> "$tr/src/app.py"                                   # M unstaged (on top of the commit)
+printf 'added\n' > "$tr/added.txt"; git -C "$tr" add added.txt         # A staged
+git -C "$tr" rm -q README.md                                           # D staged
+git -C "$tr" mv old_name.txt moved.txt                                 # R staged
+printf '\x00\x01\x02binary-change\xff' > "$tr/assets/logo.bin"         # M binary, unstaged
+printf 'untracked text\n' > "$tr/new_untracked.txt"; printf '\x00bin' > "$tr/new_untracked.bin"
+o=$(ctl diff-json "$j" --untracked); rc=$?
+res=$(printf '%s' "$o" | python3 -c '
+import json,sys
+d=json.load(sys.stdin); f={x["path"]:x for x in d["files"]}
+checks={
+ "ok": d["ok"], "ahead": d["ahead"]==1, "commit": d["commits"][0]["subject"]=="worker commit",
+ "modified": f["src/app.py"]["status"]=="M" and f["src/app.py"]["additions"]>=1,
+ "added": f["added.txt"]["status"]=="A" and f["added.txt"]["staged"],
+ "deleted": f["README.md"]["status"]=="D" and f["README.md"]["deletions"]==1,
+ "renamed": f["moved.txt"]["status"]=="R" and f["moved.txt"]["old_path"]=="old_name.txt",
+ "binary": f["assets/logo.bin"]["binary"] is True,
+ "untracked": d["untracked"]==["new_untracked.bin","new_untracked.txt"],
+ "untracked_text": d["untracked_contents"]["new_untracked.txt"]=={"text":"untracked text\n"},
+ "untracked_binary": d["untracked_contents"]["new_untracked.bin"]=={"omitted":"binary"},
+ "no_git_paths": not any(".git" in p.split("/") for p in list(f)+d["untracked"]),
+}
+print(" ".join(k for k,v in checks.items() if not v) or "ALL")')
+[ $rc = 0 ] && [ "$res" = ALL ] && ok "diff-json: M/A/D/R/binary/untracked/commits and untracked contents" || bad "diff-json" "rc=$rc failed=[$res] $o"
+
+# 13 diff-json while a worker holds .git/index.lock (read-only status, no optional locks); symlinks are not read
+touch "$T/workspaces/$j/repo.git/worktrees/tree/index.lock"
+lockout=$(ctl diff-json "$j" 2>/dev/null); rc=$?
+lock_ok=$(printf '%s' "$lockout" | python3 -c 'import json,sys;d=json.load(sys.stdin);print(d["ok"] and len(d["files"])>=4)' 2>/dev/null)
+rm -f "$T/workspaces/$j/repo.git/worktrees/tree/index.lock"
+ln -s /etc/passwd "$tr/leak"; ln -s ../../../../../../etc "$tr/escape_dir"
+o=$(ctl diff-json "$j" --untracked)
+leak=$(printf '%s' "$o" | python3 -c 'import json,sys;d=json.load(sys.stdin);print(d["untracked_contents"].get("leak"))')
+[ "$leak" = "{'omitted': 'not_a_regular_file'}" ] && ok "symlinked untracked file is never read" || bad "symlink" "$leak"
+rm -f "$tr/leak" "$tr/escape_dir"
+[ $rc = 0 ] && [ "$lock_ok" = True ] && ok "diff-json still answers while the worker holds index.lock" || bad "index.lock" "rc=$rc ok=$lock_ok"
+
+# 14 files-json: 50-file cap, no .git
+for i in $(seq 1 60); do printf 'x' > "$tr/bulk_$i.txt"; done
+o=$(ctl files-json "$j")
+fj=$(printf '%s' "$o" | python3 -c 'import json,sys;d=json.load(sys.stdin);print(len(d["files"]),d["truncated"],d["total"]>50,any(".git" in f["path"].split("/") for f in d["files"]))')
+[ "$fj" = "50 True True False" ] && ok "files-json caps at 50 files and hides .git" || bad "files-json" "$fj"
+
+# 15 snapshot patch applies cleanly to a fresh clone of the base
+j=$(job); spec "$j" '{"repo_key":"fixture","base_branch":"main","base_commit":null,"branch":"atlas/1/patch","max_depth":400}'
+ctl workspace-create "$j" >/dev/null; tr="$T/workspaces/$j/tree"
+printf 'patched\n' > "$tr/src/app.py"; git -C "$tr" rm -q docs/notes.md; printf '\x00\x01bin\xfe' > "$tr/assets/logo.bin"
+ctl snapshot "$j" >/dev/null
+fresh="$T/fresh"; git clone -q "$T/srv/fixture.git" "$fresh"
+if git -C "$fresh" apply --check --binary "$T/snapshots/$j/changes.diff" 2>/dev/null; then ok "snapshot patch applies cleanly to a fresh clone of the base"
+else bad "patch applies" "git apply --check failed"; fi
+
 echo "$pass passed, $fail failed"
 [ $fail = 0 ]
