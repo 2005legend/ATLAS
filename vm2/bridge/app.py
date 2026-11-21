@@ -26,6 +26,8 @@ from typing import Literal
 from fastapi import Depends, FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field, field_validator
 
+import store  # M2: additive schema, shared slots, job events
+
 ROOT = Path(os.environ.get("DSH_BRIDGE_ROOT", "/data/dsh"))
 DB_PATH = ROOT / "bridge" / "tasks.db"
 TOKEN_PATH = ROOT / "bridge" / "token"
@@ -94,6 +96,11 @@ def init_db() -> None:
             "WHERE status='running'",
             (time.time(),),
         )
+    m2 = store.connect(DB_PATH)
+    try:
+        store.init_schema(m2)  # idempotent; no-op once migrate_m2.py --apply has run
+    finally:
+        m2.close()
 
 
 def update(task_id: str, **fields) -> None:
