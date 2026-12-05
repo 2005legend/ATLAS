@@ -12,7 +12,7 @@ Usage on VM 1:
 Environment overrides (llm.env next to this script is loaded automatically):
     ATLAS_FALLBACK_LLM_API_KEY    (required)
     ATLAS_FALLBACK_LLM_BASE_URL   (default https://aicredits.in/v1)
-    ATLAS_FALLBACK_LLM_MODEL      (default bytedance-seed/seed-2.0-lite)
+    ATLAS_FALLBACK_LLM_MODEL      (default z-ai/glm-5.3-flash — cheap/fast)
     ATLAS_FALLBACK_LLM_TIMEOUT    (default 60)
 Exit code 0 = got a reply (printed to stdout); 1 = failed (reason on stderr).
 """
@@ -28,7 +28,7 @@ from pathlib import Path
 
 ENV_FILE = Path(__file__).resolve().parent / "llm.env"
 _BASE_URL_DEFAULT = "https://aicredits.in/v1"
-_MODEL_DEFAULT = "bytedance-seed/seed-2.0-lite"
+_MODEL_DEFAULT = "z-ai/glm-5.3-flash"
 
 
 def _load_env_file() -> None:

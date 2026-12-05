@@ -8,7 +8,9 @@ has a paid fallback endpoint for when freellm is unreachable or unreliable.
 - `vm1/llm.env` — **gitignored** (`*.env` rule in `.gitignore`). Holds:
   - `ATLAS_FALLBACK_LLM_API_KEY` (sk-live-…, aicredits.in)
   - `ATLAS_FALLBACK_LLM_BASE_URL` (`https://aicredits.in/v1`)
-  - `ATLAS_FALLBACK_LLM_MODEL` (`bytedance-seed/seed-2.0-lite`)
+  - `ATLAS_FALLBACK_LLM_MODEL` (`z-ai/glm-5.3-flash`, cheapest+fastest —
+    alternates: `qwen/qwen3.8-27b`, `qwen/qwen3.5-27b`; avoid premium models
+    like Gemini/Claude on this key)
 - The key is never hardcoded in source or committed anywhere.
 
 ## Deploy to VM 1
