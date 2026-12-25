@@ -53,11 +53,18 @@ function fmtLocal(ms, offsetMin) {
   return `${days[d.getUTCDay()]} ${p(d.getUTCDate())} ${months[d.getUTCMonth()]} ${p(d.getUTCHours())}:${p(d.getUTCMinutes())}`;
 }
 
-async function sendTelegram(env, text) {
+// Buttons under a reminder. Taps go to the assistant's gateway (vm1/pa-buttons), which calls the snooze API below.
+const buttons = (r) => {
+  const b = (text, what) => ({ text, callback_data: `pa:${what}:${r.id}` });
+  return { inline_keyboard: [[b("✅ Done", r.repeat === "none" ? "done" : "doneR"), b("⏰ 15 min", "15"), b("⏰ 1 hour", "60")],
+    [b("⏰ 3 hours", "180"), b("📅 Tomorrow", "1440")]] };
+};
+
+async function sendTelegram(env, text, reply_markup) {
   const r = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ chat_id: env.TELEGRAM_CHAT_ID, text, disable_web_page_preview: true }),
+    body: JSON.stringify({ chat_id: env.TELEGRAM_CHAT_ID, text, disable_web_page_preview: true, reply_markup }),
   });
   return r.ok;
 }
@@ -111,8 +118,15 @@ async function handle(request, env) {
     } else {
       const b = await request.json().catch(() => ({}));
       const minutes = Math.max(1, Math.min(parseInt(b.minutes, 10) || 10, 10080));
-      await env.DB.prepare("UPDATE reminders SET status='pending', attempts=0, due_ms=? WHERE id=?")
-        .bind(Date.now() + minutes * 60000, m[1]).run();
+      const due = Date.now() + minutes * 60000;
+      if (row.repeat !== "none") { // only this occurrence moves: a one-time copy, the series keeps its own time
+        const id = "r" + crypto.randomUUID().slice(0, 8);
+        await env.DB.prepare(
+          "INSERT INTO reminders (id, text, due_ms, repeat, tz_offset_min, status, attempts, created_ms) VALUES (?,?,?,'none',?,'pending',0,?)"
+        ).bind(id, row.text, due, row.tz_offset_min, Date.now()).run();
+        return json(rowOut(await env.DB.prepare("SELECT * FROM reminders WHERE id=?").bind(id).first()));
+      }
+      await env.DB.prepare("UPDATE reminders SET status='pending', attempts=0, due_ms=? WHERE id=?").bind(due, m[1]).run();
     }
     return json(rowOut(await env.DB.prepare("SELECT * FROM reminders WHERE id=?").bind(m[1]).first()));
   }
@@ -273,7 +287,7 @@ async function tick(env) {
     "SELECT * FROM reminders WHERE status='pending' AND due_ms <= ? ORDER BY due_ms LIMIT 40").bind(now).all();
   for (const r of results) {
     const late = now - r.due_ms > 5 * 60000 ? ` (late: was due ${fmtLocal(r.due_ms, r.tz_offset_min)})` : "";
-    const ok = await sendTelegram(env, `⏰ Reminder: ${r.text}${late}\n[#${r.id}]`);
+    const ok = await sendTelegram(env, `⏰ Reminder: ${r.text}${late}\n[#${r.id}]`, buttons(r));
     if (ok && r.repeat !== "none") {
       await env.DB.prepare("UPDATE reminders SET due_ms=?, last_sent_ms=?, attempts=0 WHERE id=?")
         .bind(nextDue(r.due_ms, r.repeat, r.tz_offset_min), now, r.id).run();

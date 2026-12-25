@@ -1,0 +1,7 @@
+name: pa-buttons
+label: Reminder buttons
+kind: standalone
+version: 1.0.0
+author: ATLAS
+description: Done and postpone buttons under Telegram reminders. Talks to pa-service on this machine; uses no model.
+requires_hermes: ">=0.23.0"

@@ -132,3 +132,12 @@ On a computer: calendar.google.com, Settings, pick your calendar on the left, "I
 password. Save it on VM 1, one address per line: `(umask 077; echo 'ADDRESS' > /data/pa/calendar-urls)`. No restart needed; new events can take a while to
 show up because Google refreshes the address in its own time. To cut access, press "Reset" next to the address and delete the file.
 The bot reads events (`calendar_events`) and sends tap-to-add links (`calendar_add_link`); it cannot change your calendar.
+
+## Done and postpone buttons on reminders
+
+Each reminder arrives with **Done**, **15 min**, **1 hour**, **3 hours** and **Tomorrow** (24 hours from the tap). The worker adds them; the Hermes plugin
+`vm1/pa-buttons` handles the taps, so no model is used. *Done* also finishes a task if exactly one open task has the same title. Postponing a repeating
+reminder moves only this occurrence. If the assistant is asleep, a tap wakes it and is handled about a minute later.
+
+Install the plugin first, then deploy the worker: copy `vm1/pa-buttons` to `/data/hermes/plugins/`, `hermes plugins enable pa-buttons`, restart the gateway,
+then `npx wrangler deploy` in `assistant/reminder_worker`. Tests: `node --test assistant/reminder_worker/test/worker.test.mjs` and `vm1/pa-buttons/test_buttons.py`.
