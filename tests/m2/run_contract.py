@@ -46,6 +46,7 @@ def serve_bridge(root: Path, port: int) -> None:
     import uvicorn
 
     import app as bridge
+    from tests.test_diffs import RAW
     from tests.test_jobs import EXITED_OK, ScriptedCtl
 
     class MarkerCtl(ScriptedCtl):
@@ -59,6 +60,7 @@ def serve_bridge(root: Path, port: int) -> None:
             return super().__call__(*a, text=text, **kw)
 
     bridge.ctl = MarkerCtl(root)
+    bridge.ctl.out["diff-json"] = (0, json.dumps(RAW))
     uvicorn.run(bridge.app, host="127.0.0.1", port=port, log_level="warning")
 
 
@@ -75,7 +77,7 @@ def wait_health(port: int, secs: float = 20.0) -> bool:
     end = time.time() + secs
     while time.time() < end:
         try:
-            with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=2) as r:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=9) as r:   # on Windows a refused probe inside /health takes 2 s
                 if r.status == 200:
                     return True
         except OSError:

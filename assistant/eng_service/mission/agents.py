@@ -498,13 +498,18 @@ def review_build(ctx) -> Result:
     plan = ctx.handoffs("build_plan")[-1]
     view = ctx.tool("diff_read", lambda: ctx.read_diff(ex["execution"]), {"execution": ex["execution"]},
                     lambda r: f"{len(json.dumps(r))} characters")
-    patch = store.clean(view.get("patch") or view.get("diff") or json.dumps(view, indent=1, default=str))
+    new = "".join(f"\n--- new file {p} ---\n{x.get('text') or '(not shown: ' + x.get('omitted', 'unknown') + ')'}"
+                  for p, x in (view.get("untracked_contents") or {}).items())
+    files = "\n".join(f"{f['status']} {f['path']} (+{f.get('additions')} -{f.get('deletions')})" for f in view.get("files", []))
+    patch = store.clean((view.get("patch") or "") + new)
+    if not patch.strip():
+        raise Exhausted("the job finished but changed nothing" if not files else "VM 2 has no patch for this job, so it cannot be reviewed")
     v = ctx.ask("You review a diff made by another agent. Check it against the plan: does it do what was asked, only that, and safely?"
                 " Look for deleted tests, hard-coded results, secrets, and unrelated changes. " + UNTRUSTED +
                 '\nJSON: {"verdict": "pass", "issues": [{"where": "file or hunk", "problem": "...", "severity": "high"}],'
                 ' "summary": "what changed, and whether it meets the plan"}'
                 "\nverdict is pass or revise; severity is low, medium or high.",
-                f"Plan:\n{plan['objective']}\nAcceptance: {plan['acceptance']}\nExit code: {ex['exit_code']}\n<source>\n{patch[:20000]}\n</source>",
+                f"Plan:\n{plan['objective']}\nAcceptance: {plan['acceptance']}\nExit code: {ex['exit_code']}\nFiles:\n{files}\n<source>\n{patch[:20000]}\n</source>",
                 contracts.Verdict)
     if len(patch) > 20000:
         v.issues.append(contracts.Issue(problem=f"only the first 20,000 of {len(patch)} characters were reviewed", severity="medium"))

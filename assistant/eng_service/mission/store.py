@@ -142,7 +142,7 @@ def refresh(c, sid: int) -> None:
     g = goal_row(c, sid)
     if g["state"] not in ACTIVE_GOAL:
         return
-    rows = c.execute("SELECT t.state, t.error, t.review_state, COALESCE(m.soft_fail,0) soft, m.title FROM tasks t"
+    rows = c.execute("SELECT t.state, t.error, t.review_state, m.kind, COALESCE(m.soft_fail,0) soft, m.title FROM tasks t"
                      " JOIN mc_tasks m ON m.task_id=t.id WHERE t.session_id=?", (sid,)).fetchall()
     working = [r for r in rows if r["state"] in ("pending", "ready", "claimed", "running") and r["review_state"] != "pending"]
     waiting = c.execute(f"SELECT 1 FROM approvals WHERE session_id=? AND state='pending' AND kind IN"
@@ -152,7 +152,7 @@ def refresh(c, sid: int) -> None:
         set_goal(c, sid, "running" if started else g["state"] if g["state"] == "running" else "queued")
     elif waiting:
         set_goal(c, sid, "awaiting_approval")
-    elif any(r["review_state"] == "pending" for r in rows):
+    elif any(r["review_state"] == "pending" for r in rows) and not any(r["kind"] == "review_build" and r["state"] == "failed" for r in rows):
         set_goal(c, sid, "running")               # a DSH result whose review has not been created yet
     else:
         bad = next((r for r in rows if r["state"] in ("failed", "interrupted") and not r["soft"]), None)

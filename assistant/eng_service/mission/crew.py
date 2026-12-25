@@ -5,10 +5,12 @@ import hashlib
 import logging
 import shlex
 import subprocess
+import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
+from pathlib import Path
 
 import bridge_client
 import diffs
@@ -159,7 +161,14 @@ class Ctx:
             if ex["session_id"] != self.task["session_id"]:
                 raise agents.Refused("that execution belongs to another goal")
         try:
-            return diffs.execution_diff(bridge, ex, include_untracked=True)
+            view = diffs.execution_diff(bridge, ex, include_untracked=True)      # names, counts and new files; no patch text
+            with tempfile.TemporaryDirectory(prefix="mission-diff-") as tmp:
+                try:
+                    got = bridge.download(ex["job_id"], "patch", Path(tmp) / "changes.diff")
+                    view["patch"] = Path(got["path"]).read_text(encoding="utf-8", errors="replace")
+                except bridge_client.BridgeNotFound:
+                    view["patch"] = ""
+            return view
         except bridge_client.BridgeUnavailable as e:
             raise llm.Outage(f"VM 2 bridge: {e.detail}") from None
 

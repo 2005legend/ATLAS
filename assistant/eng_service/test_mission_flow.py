@@ -120,7 +120,15 @@ class FakeBridge:
         return {"job_id": jid, "state": "queued"}
 
     def diff(self, job_id, include_untracked=False):
-        return {"available": True, "patch": "+@app.get('/version')\n+KEY = 'super-secret-gateway-key-123'", "files": []}
+        return {"files": [{"path": "app.py", "status": "M", "additions": 2, "deletions": 0}], "untracked": [], "digest": "d"}   # as the real one
+
+    patch = "+@app.get('/version')\n+KEY = 'super-secret-gateway-key-123'\n"
+
+    def download(self, job_id, kind, dest):
+        if self.patch is None:
+            raise bridge_client.BridgeNotFound(404, "no snapshot")
+        dest.write_text(self.patch)
+        return {"path": str(dest)}
 
     def cancel(self, job_id):
         self.cancelled.append(job_id)
@@ -154,6 +162,18 @@ def test_build_waits_for_plan_approval_then_result_approval(kit):
     assert "/version" in diff and "super-secret" not in diff
     kit.decide(a["id"], True)
     assert kit.state(gid) == "done" and kit.tasks(gid, "build")[0]["state"] == "done"
+
+
+def test_a_change_nobody_can_read_is_not_passed_on_as_reviewed(kit):
+    eng._bridge = FakeBridge()
+    eng._bridge.patch = None
+    gid = kit.goal("Add a version endpoint", kind="build")
+    kit.go()
+    kit.decide(kit.pending()[0]["id"], True)
+    kit.crew.tick()
+    finish(gid)
+    kit.go()
+    assert kit.pending() == [] and "cannot be reviewed" in kit.tasks(gid, "review_build")[0]["error"] and kit.state(gid) == "failed"
 
 
 def test_failed_build_fails_the_goal_and_can_be_retried_as_a_new_job(kit):
