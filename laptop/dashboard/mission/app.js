@@ -244,8 +244,30 @@ V.team = { icon: "👥", name: "Team", load: async () => null, draw(_, root) {
     sect("Research and content", "#3b82f6", h("div", { className: "mono mute", style: "text-align:center" }, "Scout → Sage → Quill → Argus"), card("scout"), h("div", { className: "pair" }, card("sage"), card("quill"))), sect("Planning and building", "#eab308", h("div", { className: "mono mute", style: "text-align:center" }, "Compass → you → Forge (VM 2) → Argus → you"), h("div", { className: "pair" }, card("compass"), card("forge"))), sect("Quality and operations", "#22c55e", h("div", { className: "pair" }, card("argus"), card("pulse")))));
 } };
 
+// A breakdown goes to "the team": the envelope goes to whoever got the first task of that goal.
+const receiver = (e, all) => all.filter(x => x.goal_id === e.goal_id && x.type === "task.created" && x.payload.agent !== e.actor && x.id < e.id).map(x => x.payload.agent)[0];
+const playEvents = list => list.forEach(e => Office.event(e, receiver(e, list)));
+let replaying = 0, replayId = 0;
+async function replayLast() {
+  const g = (await eng("GET", "/goals")).goals.find(x => x.state === "done"); if (!g) throw new Error("No finished goal to replay yet");
+  const all = (await eng("GET", `/feed?after=0&goal=${g.id}`)).events, list = [...all.filter(e => e.type !== "goal.done"), ...all.filter(e => e.type === "goal.done").slice(-1)], me = replaying = ++replayId, wait = ms => new Promise(r => setTimeout(r, ms)), busy = {}, titles = {};
+  const live = () => me === replaying && document.getElementById("office"), show = () => Office.setReplay(Object.fromEntries(Object.entries(busy).filter(([, v]) => v.length)));
+  toast(`Replaying “${g.title}”, sped up`); show();
+  for (const e of list) {
+    if (!live()) break;
+    const p = e.payload, k = e.actor;
+    if (e.type === "task.started") { titles[p.task_id] = k; (busy[k] ||= []).push({ id: p.task_id, task: p.title, step: "" }); show(); await wait(900); }
+    else if (["task.done", "task.failed"].includes(e.type)) { busy[k] = (busy[k] || []).filter(x => x.id !== p.task_id); show(); Office.event(e); await wait(e.type === "task.failed" ? 1800 : 150); }
+    else if (e.type === "handoff.accepted") { Office.event(e, receiver(e, list)); await wait(1100); while (live() && Office.busy() > 1) await wait(120); }
+    else if (e.type === "source.added") { Office.event(e); await wait(260); }
+    else if (["goal.done", "approval.requested"].includes(e.type)) { while (live() && Office.busy()) await wait(120); Office.event(e); await wait(3200); }
+  }
+  if (me === replaying) { replaying = 0; Office.setReplay(null); }
+}
+
 V.visual = { icon: "🎮", name: "Visual", title: "Agent Office", load: async () => null, draw(_, root) {
   const c = h("canvas", { id: "office", role: "img", "aria-label": "Pixel office showing what each agent is doing. The same information is in the cards below." });
+  $("#tools").append(h("button", { className: "btn", type: "button", onclick: async ev => { const b = ev.currentTarget; b.disabled = true; try { await replayLast(); } catch (e) { toast(e.message); } b.disabled = false; } }, "▶ Replay last goal"));
   const line = () => Object.values(S.team).map(a => `${a.name}: ${a.state.toUpperCase()}${a.last_run ? ` (${ago(a.last_run.finished_at)})` : ""}${a.next_run ? ` · next ${ago(a.next_run)}` : ""}`).join("   ●   ") + "   ●   ";
   put(root, h("div", { className: "floor" }, c), h("div", { className: "ticker", "aria-hidden": "true" }, h("b", {}, "● LIVE"), h("span", { id: "tick" }, line() + line())), h("div", { className: "grid", id: "cards" }));
   Office.mount(c, key => (location.hash = "team", toast(`${agent(key).name}, ${agent(key).role}`))); V.visual.live();
@@ -298,14 +320,14 @@ async function refresh(force) {
   if (busy && !force) return; busy = true;
   try {
     const o = await eng("GET", "/overview"), first = !S.overview; S.overview = o; S.team = Object.fromEntries(o.team.map(a => [a.key, a]));
-    if (o.last_event > S.cursor || first) { const f = await eng("GET", "/feed?after=" + S.cursor); if (!first) f.events.filter(e => e.type === "handoff.accepted").forEach(e => Office.handoff(e.actor, e.payload.to)); S.events = [...S.events, ...f.events].slice(-300); S.cursor = Math.max(f.cursor, S.cursor); }
+    if (o.last_event > S.cursor || first) { const f = await eng("GET", "/feed?after=" + S.cursor); if (!first && !replaying) playEvents(f.events); S.events = [...S.events, ...f.events].slice(-300); S.cursor = Math.max(f.cursor, S.cursor); }
     $("#online").className = "online" + (o.crew_running ? "" : " off"); $("#online span").textContent = o.crew_running ? "ATLAS ONLINE" : "CREW IS OFF"; problem(""); nav();
     const steps = o.team.map(a => a.state + a.now.map(n => n.task_id + n.step)).join(), sig = `${o.last_event}|${o.approvals}|${steps}|${Math.floor(Date.now() / 30000)}`;
     if (force || sig !== S.sig || drawnFor !== location.hash) { const at = location.hash, d = await V[view].load(arg); if (at === location.hash) { data = d; if (view === "visual" && drawnFor === at) V.visual.live(); else draw(); S.sig = sig; } }
   } catch (e) { $("#online").className = "online off"; $("#online span").textContent = "OFFLINE"; problem(e.message === "Failed to fetch" ? "The dashboard server on this laptop has stopped. Start it again with mission.ps1." : e.message); if (drawnFor !== location.hash && !data) $("#view").replaceChildren(); nav(); }
   finally { busy = false; }
 }
-function route() { const [v, a] = location.hash.slice(1).split("/"); view = V[v] ? v : "visual"; arg = a; if (!V[v]) history.replaceState(null, "", "#visual"); data = null; S.sig = ""; title(V[view].name || "Goal"); $("#view").replaceChildren(h("p", { className: "mute" }, "Loading…")); if ($("#drawer").open) $("#drawer").close(); scrollTo(0, 0); nav(); refresh(true); }
+function route() { if (replaying) { replaying = 0; Office.setReplay(null); } const [v, a] = location.hash.slice(1).split("/"); view = V[v] ? v : "visual"; arg = a; if (!V[v]) history.replaceState(null, "", "#visual"); data = null; S.sig = ""; title(V[view].name || "Goal"); $("#view").replaceChildren(h("p", { className: "mute" }, "Loading…")); if ($("#drawer").open) $("#drawer").close(); scrollTo(0, 0); nav(); refresh(true); }
 drawSprite($("#logo").getContext("2d"), 2, 2, 4, "#ff5c8a");
 addEventListener("hashchange", route); route();
 setInterval(() => { if (!document.hidden) refresh(); }, 2000);
