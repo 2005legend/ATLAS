@@ -48,6 +48,7 @@ def _view(g: dict) -> dict:
 @mcp.tool()
 def team_start(goal: str, kind: str = "auto", depth: str = "standard", priority: str = "medium") -> dict:
     """Give a bigger goal to the user's agent team: research with sources, a content draft, a plan for the day, or a code change.
+    Always use this for "research ..." and "... with sources", instead of searching the web yourself.
     Not for a single task, reminder, note or quick question (use the pa tools or answer yourself).
     goal: the user's request in full, in their words. kind: auto, research, content, day_plan or build. depth: quick, standard or deep.
     priority: low, medium, high or urgent. Returns a goal_id at once; the work takes minutes. Tell the user the goal_id and title."""
