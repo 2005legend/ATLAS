@@ -78,7 +78,7 @@ def create_goal(c, text: str, *, kind: str = "auto", source: str = "dashboard", 
         return dup, True
     ts, title = app.now_iso(), " ".join(text.split())[:110]
     sid = c.execute("INSERT INTO sessions (title, repo, base_branch, created_at, updated_at) VALUES (?,?,?,?,?)",
-                    (title, "", "main", ts, ts)).lastrowid
+                    (title, "", config.env("MISSION_BASE_BRANCH", "main"), ts, ts)).lastrowid
     c.execute("INSERT INTO mc_goals (session_id, kind, goal, title, source, source_ref, idem_key, priority, project, depth,"
               " token_budget, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
               (sid, kind, text, title, source, source_ref, key, priority, project, depth, TOKEN_BUDGET[depth], ts, ts))

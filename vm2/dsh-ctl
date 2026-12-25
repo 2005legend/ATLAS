@@ -58,6 +58,7 @@ GITCONFIG = "/dev/null" if TEST_MODE else "/etc/dsh/bridge/gitconfig"  # root-ow
 CONFIG = Path("/etc/dsh/cordis.patch.yml")
 ENV_FILE = Path("/etc/dsh/runner.env")
 DSH_BIN = "/opt/npm/bin/dsh"
+CODER = "/usr/local/lib/atlas/coder"  # tries the free coding models in /etc/dsh/coding-routes; without it, plain DSH
 TASK_RE = re.compile(r"^task-[0-9a-f]{12}$")
 JOB_RE = re.compile(r"^(task|eng)-[0-9a-f]{12,64}$")
 PATH_RE = re.compile(r"^(?!/)(?!.*\.\.)[A-Za-z0-9._/\-]{1,200}$")
@@ -539,8 +540,10 @@ def job_start(job: str, timeout: int) -> int:
            "-p", "Type=simple", "-p", "RemainAfterExit=yes",
            "-p", f"StandardOutput=append:{jd / 'stdout.log'}", "-p", f"StandardError=append:{jd / 'stderr.log'}",
            *sandbox_props(f"{ws} {home}", str(ws / "tree"), timeout, secrets=True),
-           "-p", f"Environment=HOME={home} DSH_HOME={home} PATH=/opt/npm/bin:/usr/local/bin:/usr/bin:/bin",
-           "/bin/sh", "-c", f'exec {DSH_BIN} headless "$(cat "$HOME/prompt.txt")"']
+           "-p", f"Environment=HOME={home} DSH_HOME={home} CODER_SECONDS={max(30, timeout - 60)}"
+                 " PATH=/opt/atlas-dev/bin:/opt/npm/bin:/usr/local/bin:/usr/bin:/bin",
+           *([CODER] if os.path.isfile(CODER) and os.access(CODER, os.X_OK) else
+             ["/bin/sh", "-c", f'exec {DSH_BIN} headless "$(cat "$HOME/prompt.txt")"'])]
     r = subprocess.run(cmd, capture_output=True, text=True)
     if r.returncode != 0:
         emit({"ok": False, "error": "systemd_run_failed", "detail": (r.stderr or "").strip()[-300:]})

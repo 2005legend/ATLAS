@@ -1,0 +1,6 @@
+# Free coding models, best first. Order set by the contest of 2026-12-25 (docs/04-vm2-worker.md).
+# engine   model                                 seconds
+opencode   opencode/deepseek-v4.1-flash-free     900
+opencode   opencode/big-pickle                   900
+opencode   opencode/glm-5.3-flash-free           900
+dsh        auto:coding                           900

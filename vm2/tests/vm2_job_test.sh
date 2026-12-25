@@ -8,7 +8,7 @@ SRC_CTL="${1:?usage: vm2_job_test.sh <dsh-ctl> [repo_key]}"; KEY="${2:-atlas}"
 [ "$(id -u)" = 0 ] || { echo "run as root"; exit 2; }
 STUB=/usr/local/bin/atlas-stub-dsh
 WORK="$(mktemp -d)"; CTL="$WORK/dsh-ctl"
-sed "s#^DSH_BIN = .*#DSH_BIN = \"$STUB\"#" "$SRC_CTL" > "$CTL"
+sed -e "s#^DSH_BIN = .*#DSH_BIN = \"$STUB\"#" -e "s#^CODER = .*#CODER = \"/nonexistent\"#" "$SRC_CTL" > "$CTL"
 grep -q "^DSH_BIN = \"$STUB\"" "$CTL" || { echo "could not stage dsh-ctl with the stub"; exit 2; }
 printf '#!/bin/sh\n# test stub for `dsh headless <prompt>`: run the prompt as a shell command\nexec /bin/sh -c "$2"\n' > "$STUB"
 chmod 0755 "$STUB"

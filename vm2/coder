@@ -1,0 +1,61 @@
+#!/bin/bash
+# Runs one coding job inside the dsh sandbox: tries the free coding models in /etc/dsh/coding-routes, in order.
+# Install: root:root 0755 at /usr/local/lib/atlas/coder. Started by dsh-ctl as dsh-runner in the job's worktree.
+#
+# A route counts as done only if it exits 0 AND the worktree or its branch changed. Otherwise the worktree is put back to
+# where it started and the next route gets a clean try. Lines in the routes file:  <engine> <model> <seconds>
+#   opencode opencode/deepseek-v4.1-flash-free 900
+#   dsh auto:coding 900
+set -u
+ROUTES=${CODER_ROUTES:-/etc/dsh/coding-routes}
+OPENCODE=${CODER_OPENCODE:-/opt/npm/bin/opencode}
+DSH=${CODER_DSH:-/opt/npm/bin/dsh}
+PROMPT=$(cat "$HOME/prompt.txt") || exit 2
+START=$(git rev-parse HEAD) || exit 2
+END=$(( $(date +%s) + ${CODER_SECONDS:-1700} ))
+
+say() { echo "[coder] $*"; }
+# Run a command with a time limit, and end it early when the free allowance is used up (OpenCode then waits silently for
+# hours) or when it has printed nothing for CODER_QUIET seconds. Exit codes: 75 = allowance used up, 124 = too slow or silent.
+watched() {
+  local secs=$1 log pid size=0 last=0 t0 now n; shift
+  log=$(mktemp); t0=$(date +%s); last=$t0
+  setsid "$@" < /dev/null > "$log" 2>&1 & pid=$!
+  while kill -0 "$pid" 2>/dev/null; do
+    sleep "${CODER_POLL:-3}"; now=$(date +%s); n=$(stat -c %s "$log")
+    [ "$n" -gt "$size" ] && { tail -c +$((size + 1)) "$log" | head -c $((n - size)) | grep -vE '^timestamp=.* level=' ; size=$n; last=$now; }
+    if grep -qE 'level=ERROR.*(Free usage limit|usage limit reached)' "$log"; then kill -TERM -- "-$pid" 2>/dev/null; wait "$pid" 2>/dev/null; rm -f "$log"; return 75; fi
+    if [ $((now - t0)) -ge "$secs" ] || [ $((now - last)) -ge "${CODER_QUIET:-240}" ]; then
+      kill -TERM -- "-$pid" 2>/dev/null; sleep 2; kill -KILL -- "-$pid" 2>/dev/null; wait "$pid" 2>/dev/null; rm -f "$log"; return 124; fi
+  done
+  wait "$pid"; n=$?; tail -c +$((size + 1)) "$log" | grep -vE '^timestamp=.* level='
+  if grep -qE 'level=ERROR.*(Free usage limit|usage limit reached)' "$log"; then n=75; fi
+  rm -f "$log"; return "$n"
+}
+changed() { [ "$(git rev-parse HEAD)" != "$START" ] || [ -n "$(git status --porcelain)" ]; }
+
+# no session sharing, no self-update; the gateway key is not passed on to OpenCode or its shell
+export OPENCODE_CONFIG_CONTENT='{"share":"disabled","autoupdate":false}'
+rc=1; used_up=
+while read -r engine model secs _; do
+  case "$engine" in ''|'#'*) continue ;; esac
+  if [ "$engine" = opencode ] && [ -n "$used_up" ]; then say "skipping $model: same free allowance"; continue; fi
+  left=$(( END - $(date +%s) ))
+  [ "$left" -gt 60 ] || { say "no time left for another model"; break; }
+  [ "$secs" -lt "$left" ] || secs=$left
+  say "trying $model with $engine (up to ${secs}s)"
+  case "$engine" in
+    opencode) watched "$secs" env -u FREELLMAPI_API_KEY -u OLLAMA_API_KEY "$OPENCODE" run --print-logs --log-level ERROR -m "$model" "$PROMPT"; rc=$?
+              [ "$rc" -eq 75 ] && { used_up=1; say "OpenCode's free allowance is used up for now"; } ;;
+    dsh) CODER_QUIET=600 watched "$secs" "$DSH" headless "$PROMPT"; rc=$? ;;       # its model comes from cordis.patch.yml
+    *) say "unknown engine $engine"; continue ;;
+  esac
+  if [ "$rc" -eq 0 ] && changed; then
+    say "finished by $model"
+    exit 0
+  fi
+  if [ "$rc" -eq 0 ]; then say "$model changed nothing"; rc=1; else say "$model stopped with exit $rc"; fi
+  git reset -q --hard "$START" && git clean -qfd
+done < "$ROUTES"
+say "no model finished the job"
+exit "$rc"

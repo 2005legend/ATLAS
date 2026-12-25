@@ -7,9 +7,9 @@
         api: openai-completions
         baseURL: http://127.0.0.1:3001/v1
         models:
-          - id: auto:smart
-            name: freellmapi auto:smart
-            contextWindow: 65536
+          - id: auto:coding
+            name: freellmapi auto:coding
+            contextWindow: 110000
             maxTokens: 8192
       ollama:
         displayName: Ollama (local CPU, offline fallback)
@@ -24,4 +24,4 @@
 - id: agent-default-model
   config:
     provider: freellmapi
-    model: auto:smart
+    model: auto:coding
