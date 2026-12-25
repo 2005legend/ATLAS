@@ -31,3 +31,4 @@ Each of these cost real time in this build.
 | `mcp` import error `mcp.server.fastmcp` | mcp 2.x renamed FastMCP | Pin `mcp>=1.2,<2` |
 | DSH writes files the checker can't read | DSH creates files with mode 600 as `dsh-runner` | Run checks as `dsh-runner` (or through `dsh-ctl read`) |
 | `qwen2.5-coder:3b` "finishes" tasks instantly, does nothing | Ollama's build of it doesn't make real tool calls; it prints them as text | Use a model with real tool calling |
+| Bot answers after 40 to 60 s, or not at all | A busy Google model accepts the request and stays silent; freellmapi waits 60 to 90 s for it | In freellmapi `.env` set `PROVIDER_TIMEOUT_GOOGLE=12000` **and** `PROVIDER_STREAM_STALL_TIMEOUT_GOOGLE=12000` (the larger one counts), then recreate the container |
