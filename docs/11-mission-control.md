@@ -83,3 +83,10 @@ Each numbered step can be checked before the next. **You** create or copy the se
 
 When the live evaluation or daily use shows a fault in our code, add a scripted test for it. The first ones came from there:
 long search queries that found nothing, a source that refused, uncited drafts, a sleeping gateway, and a review without the patch.
+
+## On your phone (optional)
+
+Install Tailscale on the phone, sign in with the laptop's account, then run `.\mission.ps1 -Phone` on the laptop and open the address it prints. It uses
+`tailscale serve`, so it is reachable only inside your private network, never from the internet, and only while the laptop is on and that window is open.
+The dashboard answers only devices that Tailscale lists as your own Android or iOS phones: VM 1 and VM 2 share your account, and code running there must not be
+able to press Approve. Tests: `python -m pytest laptop/dashboard/test_server.py`.

@@ -99,5 +99,5 @@ details{border-top:1px solid var(--line);padding:9px 0}summary{cursor:pointer}
 @media(max-width:1180px){.boardwrap,.two{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:760px){body{display:block}#side{position:static;width:auto;height:auto;padding:12px 16px;border-right:0;border-bottom:2px solid var(--line)}
 #logo,.old{display:none}.brand{margin:0}.brand br{display:none}.online{margin:8px 0}nav{display:flex;overflow-x:auto;margin:0;padding:10px 0 2px}nav a{flex:none;padding:7px 11px}
-main{padding:18px 16px 50px}.agent{grid-template-columns:40px 1fr}.agent canvas{width:40px;height:40px}#office{min-width:720px}.board{grid-template-columns:repeat(5,230px)}}
+main{padding:18px 16px 50px}.agent{grid-template-columns:40px 1fr}.agent canvas{width:40px;height:40px}.board{grid-template-columns:repeat(5,230px)}}
 @media(prefers-reduced-motion:reduce){.ticker span{animation:none}}

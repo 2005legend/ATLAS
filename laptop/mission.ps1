@@ -1,8 +1,9 @@
 # Open Mission Control in the browser.
 #   .\mission.ps1            the real team on VM 1, through an SSH tunnel (nothing new is exposed on the network)
 #   .\mission.ps1 -Local     everything on this laptop: sample tasks, your free model gateway, no Telegram, no VM changes
+#   .\mission.ps1 -Phone     the real team, also on your own phone through Tailscale (never the public internet)
 # Ctrl+C stops what this script started.
-param([switch]$Local, [switch]$NoBrowser)
+param([switch]$Local, [switch]$NoBrowser, [switch]$Phone)
 $ErrorActionPreference = 'Stop'
 
 # --- edit for your VM (same values as wake-vms.ps1) ---
@@ -35,12 +36,30 @@ try {
     } else {
         if (-not (Test-Path "$env:USERPROFILE\.hermes-dashboard\eng-token")) { throw "Token missing: $env:USERPROFILE\.hermes-dashboard\eng-token (see docs/11-mission-control.md)" }
         Write-Host 'Waking VM 1 and opening the tunnel...'
-        $started += Start-Process ssh -ArgumentList (@('-N', '-L', '127.0.0.1:8110:127.0.0.1:8110', '-o', 'BatchMode=yes', '-o', 'ExitOnForwardFailure=yes', '-o', 'ServerAliveInterval=30', '-o', 'ConnectTimeout=60') + $vm1) -NoNewWindow -PassThru
+        $tunnelArgs = @('-N', '-L', '127.0.0.1:8110:127.0.0.1:8110', '-o', 'BatchMode=yes', '-o', 'ExitOnForwardFailure=yes', '-o', 'ServerAliveInterval=30', '-o', 'ConnectTimeout=60') + $vm1
+        $tunnel = Start-Process ssh -ArgumentList $tunnelArgs -NoNewWindow -PassThru
+        $started += $tunnel
     }
     Wait-Port 8110 'The team service'
     $env:DASHBOARD_PORT = '8766'
     $flags = @('--mission'); if ($NoBrowser) { $flags += '--no-browser' }
-    python "$here\dashboard\server.py" @flags
+    if ($Phone -and -not $Local) {
+        $ts = (Get-Command tailscale -ErrorAction SilentlyContinue).Source
+        if (-not $ts) { $ts = "$env:ProgramFiles\Tailscale\tailscale.exe" }
+        $env:DASHBOARD_PHONE = '1'; $env:TAILSCALE_EXE = $ts
+        $server = Start-Process python -ArgumentList (@("`"$here\dashboard\server.py`"") + $flags) -NoNewWindow -PassThru
+        $started += $server
+        Wait-Port 8766 'The dashboard'
+        $serve = Start-Process $ts -ArgumentList 'serve --http=8766 http://127.0.0.1:8766' -NoNewWindow -PassThru
+        $started += $serve
+        $name = (& $ts status --json | ConvertFrom-Json).Self.DNSName.TrimEnd('.')
+        Write-Host "On your phone (Tailscale on): http://${name}:8766/mission"
+        while (-not $server.HasExited -and -not $serve.HasExited) {      # the tunnel drops when VM 1 pauses or the laptop sleeps
+            Start-Sleep -Seconds 5
+            if ($tunnel.HasExited) { $tunnel = Start-Process ssh -ArgumentList $tunnelArgs -NoNewWindow -PassThru; $started += $tunnel; Start-Sleep -Seconds 10 }
+        }
+        if ($serve.HasExited) { throw 'Tailscale stopped sharing the dashboard. Is Tailscale on?' }
+    } else { python "$here\dashboard\server.py" @flags }
 } finally {
     foreach ($p in $started) { if (-not $p.HasExited) { Stop-Process -Id $p.Id -Confirm:$false } }
 }

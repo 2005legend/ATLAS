@@ -314,7 +314,8 @@ function draw() {
     if (fk) { const b = root.querySelector(`[data-key="${fk}"]`), t = b && (b.matches("input") ? b : b.querySelectorAll("input,select,textarea")[idx]); if (t) { t.focus({ preventScroll: true }); try { t.setSelectionRange(sel, sel); } catch { /* not a text field */ } } } }
   drawnFor = location.hash;
 }
-function nav() { const o = S.overview; $("#nav").replaceChildren(...Object.entries(V).filter(([, v]) => !v.hidden).map(([key, v]) => h("a", { href: "#" + key, "aria-current": key === view || key === "tasks" && view === "goal" ? "page" : null }, h("span", { className: "ico", "aria-hidden": "true" }, v.icon), v.name, key === "tasks" && o && o.approvals + o.proposals > 0 && h("span", { className: "n", title: "Waiting for you" }, o.approvals + o.proposals)))); }
+function nav() { const o = S.overview; $("#nav").replaceChildren(...Object.entries(V).filter(([, v]) => !v.hidden).map(([key, v]) => h("a", { href: "#" + key, "aria-current": key === view || key === "tasks" && view === "goal" ? "page" : null }, h("span", { className: "ico", "aria-hidden": "true" }, v.icon), v.name, key === "tasks" && o && o.approvals + o.proposals > 0 && h("span", { className: "n", title: "Waiting for you" }, o.approvals + o.proposals))));
+  const n = $("#nav"), at = n.querySelector("[aria-current]"); if (at && n.scrollWidth > n.clientWidth) n.scrollLeft = at.offsetLeft - n.offsetLeft - 16; }
 function problem(msg) { const b = $("#banner"); b.hidden = !msg; b.textContent = msg || ""; }
 async function refresh(force) {
   if (busy && !force) return; busy = true;

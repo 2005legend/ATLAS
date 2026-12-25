@@ -15,11 +15,17 @@ function drawSprite(g, x, y, px, color, frame = 0, face = "open") {
   }));
 }
 const Office = (() => {
-  const W = 960, H = 424, GAP = 12, S = 200, L = 324, T = 200, SPEED = 230;      // SPEED: walking, in pixels per second
+  let W, H;
+  const GAP = 12, S = 200, L = 324, T = 200, SPEED = 230;      // SPEED: walking, in pixels per second
   const rooms = {};
   const place = (row, list) => { let x = 0; for (const [key, w] of list) { rooms[key] = { x, y: row * (T + GAP) + 6, w, h: T }; x += w + GAP; } };
-  place(0, [["scout", S], ["atlas", L], ["argus", S], ["pulse", S]]);
-  place(1, [["sage", S], ["compass", S], ["forge", L], ["quill", S]]);
+  const phone = matchMedia("(max-width: 760px)"), M = (L + S) / 2;
+  function arrange() {                                       // a phone gets two rooms per row, so the whole office fits on one screen
+    const rows = phone.matches ? [[["atlas", L], ["scout", S]], [["sage", M], ["compass", M]], [["quill", M], ["argus", M]], [["pulse", S], ["forge", L]]]
+      : [[["scout", S], ["atlas", L], ["argus", S], ["pulse", S]], [["sage", S], ["compass", S], ["forge", L], ["quill", S]]];
+    W = phone.matches ? L + S + GAP : 960; H = rows.length * (T + GAP); rows.forEach((list, i) => place(i, list));
+    if (canvas) canvas.style.aspectRatio = `${W} / ${H}`;
+  }
   let team = [], replay = null, canvas, raf, still = false, last = 0, clock = 0;
   let trips = [], queue = [], bits = [], moods = {};
   const mix = (hex, a) => hex + Math.round(Math.max(0, Math.min(1, a)) * 255).toString(16).padStart(2, "0");
@@ -182,9 +188,10 @@ const Office = (() => {
   }
   const kick = () => { if (canvas && canvas.isConnected && !raf) raf = requestAnimationFrame(frame); };
   const mood = (k, o, ms = 1800) => { if (rooms[k]) moods[k] = { face: "happy", ...o, until: clock + ms }; };
+  phone.addEventListener("change", () => { trips = []; queue = []; bits = []; arrange(); kick(); });
   return {
     mount(c, onPick) {
-      canvas = c; still = matchMedia("(prefers-reduced-motion: reduce)").matches; c.style.aspectRatio = `${W} / ${H}`;
+      canvas = c; still = matchMedia("(prefers-reduced-motion: reduce)").matches; arrange();
       const hit = e => { const b = c.getBoundingClientRect(), x = (e.clientX - b.left) / b.width * W, y = (e.clientY - b.top) / b.height * H;
         return Object.keys(rooms).find(k => { const r = rooms[k]; return x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h; }); };
       c.onclick = e => { const k = hit(e); if (k) onPick(k); };
