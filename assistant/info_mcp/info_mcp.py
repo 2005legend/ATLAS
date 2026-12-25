@@ -38,8 +38,8 @@ def weather(place: str, days: int = 2) -> dict:
         return {"ok": False, "error": f"weather service not reachable ({type(e).__name__})"}
     now, day = d["current"], d["daily"]
     return {"place": f"{p['name']}, {p.get('country', '')}", "now": f"{now['temperature_2m']}°C, feels like {now['apparent_temperature']}°C, {_sky(now['weather_code'])}",
-            "days": [f"{t}: {_sky(c)}, {lo} to {hi}°C, rain chance {r}%" for t, c, hi, lo, r in zip(
-                day["time"], day["weather_code"], day["temperature_2m_max"], day["temperature_2m_min"], day["precipitation_probability_max"])]}
+            "days": [f"{('TODAY ', 'TOMORROW ')[i] if i < 2 else ''}{t}: {_sky(c)}, {lo} to {hi}°C, rain chance {r}%" for i, (t, c, hi, lo, r) in enumerate(zip(
+                day["time"], day["weather_code"], day["temperature_2m_max"], day["temperature_2m_min"], day["precipitation_probability_max"]))]}
 
 
 if __name__ == "__main__":
