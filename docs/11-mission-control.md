@@ -66,8 +66,8 @@ Each numbered step can be checked before the next. **You** create or copy the se
 ## Good to know
 
 - VM 1 pauses when idle. A goal in progress continues when it wakes. Scheduled runs that were missed by over 3 hours are skipped.
-- Without `MISSION_SEARXNG_URL` there is no general web search: research uses journals, preprints, Hacker News and GitHub. Shopping,
-  local and news questions will be weak.
+- General web search uses the free public tiers of Parallel and Exa (no key; they see the search words). `MISSION_WEB=off` turns it off,
+  `MISSION_SEARXNG_URL` puts your own SearXNG first.
 - Free models have shared limits. Several goals at once will wait for each other; the board shows "waiting" with the reason.
 - Costs: ₹0 unless `MISSION_PAID_DAILY_CAP` is above 0. That cap is checked before each call.
 - "Accept" on a build does not merge anything. The branch stays in its VM 2 workspace.

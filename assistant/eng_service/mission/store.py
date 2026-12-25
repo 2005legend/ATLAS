@@ -20,7 +20,8 @@ ACTIVE_GOAL = ("queued", "running", "awaiting_approval")
 BLOCKING = ("build_plan", "build_result", "content", "report", "pa_actions")   # approvals a goal waits for
 LEASE_S = 240
 OUTAGE_LIMIT_S = 24 * 3600
-TOKEN_BUDGET = {"quick": 40_000, "standard": 160_000, "deep": 320_000}
+# Runaway protection, not a target: a normal goal uses a third to a half of this. Full web pages need far more than abstracts.
+TOKEN_BUDGET = {"quick": 120_000, "standard": 300_000, "deep": 600_000}
 _known_secrets: set[str] = set()
 
 
