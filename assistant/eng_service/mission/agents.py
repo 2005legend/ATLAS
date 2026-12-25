@@ -9,7 +9,7 @@ from typing import Callable, Literal
 
 from pydantic import BaseModel, Field
 
-from . import config, contracts, store, web
+from . import code, config, contracts, store, web
 from .contracts import Brief, Budget
 from .llm import UNTRUSTED, BadOutput, ask_json
 from .team import TEAM
@@ -480,6 +480,8 @@ docs/*.md"""
 
 def build_plan(ctx) -> Result:
     note = ctx.brief.context.get("note", "")
+    seen = ctx.tool("code_read", lambda: store.clean(code.excerpts(config.code_dir(), f"{ctx.brief.objective} {note}")), {"goal": ctx.brief.objective[:200]},
+                    lambda r: f"{len(r)} characters of the repository")
     out = ctx.ask("You plan one coding job for a coding agent that works alone in a sandboxed checkout of the owner's ATLAS repository"
                   " (Python FastAPI services, a Cloudflare worker in JavaScript, bash scripts, a static HTML dashboard). It has no network."
                   f"\nThe files that matter (use these paths, do not invent others):\n{REPO_MAP}"
@@ -488,8 +490,14 @@ def build_plan(ctx) -> Result:
                   ' /opt/atlas-dev/bin/python -m pytest -q test_app.py"}\n'
                   "verify is one shell command, run from the repository root, that must succeed when the job is done: normally the tests of the"
                   " part that changes. Python with the test tools is /opt/atlas-dev/bin/python.\n"
+                  "The excerpts are the real code: plan from them. Name the existing functions, tables and helpers to follow (database, login, local time,"
+                  " test style). Never mention a function, model, class or fixture that is not in them; if something is missing, tell the agent to look"
+                  " for it. Do not write code. Keep date and time rules exact, using the helpers the file already has.\n"
                   "Keep it to one small, reviewable change. Say in the objective to run the tests that exist and to not touch unrelated files.",
-                  f"Goal: {ctx.brief.objective}" + (f"\nThe owner sent the last plan back: {note}" if note else ""), contracts.BuildPlan)
+                  f"Goal: {ctx.brief.objective}" + (f"\nThe owner sent the last plan back: {note}" if note else "")
+                  + (f"\n<source>\n{seen}\n</source>" if seen else "\n(The code could not be read. Say so in risks.)"), contracts.BuildPlan)
+    if not seen:
+        out.risks = out.risks[:7] + ["Written without seeing the code: run laptop/sync-vm2-repo.ps1, then send this plan back."]
     md = out.objective + "\n\n## Steps\n" + "\n".join(f"{i}. {s}" for i, s in enumerate(out.steps, 1)) + "\n\n## Done when\n" + "\n".join(
         f"- {s}" for s in out.acceptance) + (f"\n\nAutomatic check: `{out.verify}`" if out.verify else "") + ("\n\n## Risks\n" + "\n".join(f"- {s}" for s in out.risks) if out.risks else "")
 

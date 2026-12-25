@@ -41,5 +41,10 @@ def read_secret(path: Path | None) -> str:
         return ""
 
 
+def code_dir() -> Path:
+    """Read-only snapshot of the repository, for the planner."""
+    return Path(env("MISSION_CODE_DIR") or Path(env("ENG_ROOT", "/data/eng")) / "code")
+
+
 def owner() -> str:
     return env("MISSION_OWNER", "Owner")

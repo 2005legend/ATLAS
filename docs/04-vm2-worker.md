@@ -236,4 +236,5 @@ Contest of 2026-12-25, hidden tests on two real tasks: DeepSeek V4.1 Flash 14/14
 Big Pickle did not finish before the allowance ran out. So: read the backup's work closely when a task has tricky edge cases.
 
 Coding jobs start from VM 2's private repo copy. After committing on the laptop, refresh it with `laptop\sync-vm2-repo.ps1`.
+The same command puts a read-only snapshot on VM 1 (`/data/eng/code`), which Compass reads when it plans a build.
 Tests: `bash vm2/tests/coder_test.sh` (no root), `sudo bash vm2/tests/vm2_job_test.sh vm2/dsh-ctl`.

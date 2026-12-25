@@ -78,9 +78,9 @@ class Ctx:
     def tool(self, name: str, fn, args: dict, describe):
         if name not in self.agent.tools:
             raise agents.Refused(f"{self.agent.name} is not allowed to use {name}")
-        if name not in self.brief.tools and name != "diff_read":
+        if name not in self.brief.tools and name not in ("diff_read", "code_read"):
             raise agents.Refused(f"{name} is not in this task's brief")
-        if self._calls >= self.brief.budget.tool_calls and name != "diff_read":
+        if self._calls >= self.brief.budget.tool_calls and name not in ("diff_read", "code_read"):
             raise web.ToolError("tool budget used up")
         self._calls += 1
         self.checkpoint(f"{name}: {next(iter(args.values()), '')}")

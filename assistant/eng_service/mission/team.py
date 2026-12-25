@@ -31,7 +31,7 @@ TEAM: dict[str, Agent] = {a.key: a for a in (
           "A goal in plain words, plus relevant team memory", "A workflow of tasks with briefs; the final result message",
           "Reads and writes team memory (one line per finished goal)", "Create tasks, queue a result message",
           "Browse the web, run code, approve anything", "Always on", 2, ("intake",)),
-    Agent("compass", "Compass", "Planner", "#2dd4bf", "Planning Room", 1, "smart", ("pa_read",),
+    Agent("compass", "Compass", "Planner", "#2dd4bf", "Planning Room", 1, "smart", ("pa_read", "code_read"),
           "Turns your open tasks, habits and follow-ups into a day plan, and coding goals into a build plan you can approve.",
           "Agenda and habits from the assistant, or a coding goal", "Day plan or build plan with proposed actions",
           "Reads team memory", "Read the assistant's data", "Add or change tasks without your approval",
