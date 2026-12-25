@@ -493,7 +493,7 @@ def build_plan(ctx) -> Result:
                   "The excerpts are the real code: plan from them. Name the existing functions, tables and helpers to follow (database, login, local time,"
                   " test style). Never mention a function, model, class or fixture that is not in them; if something is missing, tell the agent to look"
                   " for it. Do not write code. Keep date and time rules exact, using the helpers the file already has.\n"
-                  "Keep it to one small, reviewable change. Say in the objective to run the tests that exist and to not touch unrelated files.",
+                  "At most 8 short steps, 5 acceptance checks and 5 risks. Keep it to one small, reviewable change. Say in the objective to run the tests that exist and to not touch unrelated files.",
                   f"Goal: {ctx.brief.objective}" + (f"\nThe owner sent the last plan back: {note}" if note else "")
                   + (f"\n<source>\n{seen}\n</source>" if seen else "\n(The code could not be read. Say so in risks.)"), contracts.BuildPlan)
     if not seen:

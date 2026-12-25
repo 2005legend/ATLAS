@@ -1,7 +1,7 @@
 """The planner sees the real, relevant code, within a size limit, and says so when it cannot."""
 from pathlib import Path
 
-from mission import code, config
+from mission import code, config, contracts
 from mission_testkit import kit  # noqa: F401
 
 GOAL = ("Add a read-only endpoint GET /stats/overdue to assistant/pa_service/app.py. It needs the same login as the other endpoints. It returns open tasks whose due"
@@ -19,6 +19,10 @@ def test_named_files_come_with_the_helpers_they_use():
 
 def test_without_a_path_the_right_file_is_found():
     assert "=== assistant/info_mcp/info_mcp.py ===" in code.excerpts(REPO, "Show the rain chance per hour in the weather forecast tool")
+
+
+def test_a_longer_plan_is_still_a_plan():
+    contracts.BuildPlan(title="Add it", objective="Add the endpoint and its tests", steps=["one"] * 18, acceptance=["tests pass"])
 
 
 def test_missing_snapshot_is_admitted(tmp_path):
