@@ -93,10 +93,15 @@ class Ops:
             r.raise_for_status()
             return r
 
+        def gateway(ep) -> str:
+            if not ep.key:
+                raise RuntimeError("the key file is missing or empty (MISSION_LLM_KEY_FILE)")
+            return f"{len(get(ep.base_url + '/models', {'Authorization': 'Bearer ' + ep.key}).json()['data'])} models"
+
         checks = {}
         eps = self.crew.llm.endpoints
         for ep in eps[:1]:
-            checks["Model gateway (VM 2)"] = lambda: f"{len(get(ep.base_url + '/models', {'Authorization': 'Bearer ' + ep.key}).json()['data'])} models"
+            checks["Model gateway (VM 2)"] = lambda: gateway(ep)
         if self.crew.pa:
             checks["Assistant service (VM 1)"] = lambda: f"{self.crew.pa.http.get('/health').raise_for_status().json().get('open_tasks', '?')} open tasks"
         bridge = self.crew.bridge()
@@ -109,6 +114,8 @@ class Ops:
                 ok, detail = True, fn()
             except bridge_client.BridgeAuthError:
                 ok, detail = False, "the bridge refused our token"
+            except RuntimeError as e:
+                ok, detail = False, str(e)
             except Exception as e:
                 ok, detail = False, type(e).__name__ + (f" {e.response.status_code}" if isinstance(e, httpx.HTTPStatusError) else "")
             found[name] = (ok, detail, int((time.monotonic() - t) * 1000))

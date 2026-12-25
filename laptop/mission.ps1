@@ -6,7 +6,7 @@ param([switch]$Local, [switch]$NoBrowser)
 $ErrorActionPreference = 'Stop'
 
 # --- edit for your VM (same values as wake-vms.ps1) ---
-$vm1 = @('-p', '2222', 'VM1_SSH_TARGET')
+if (-not $vm1) { $vm1 = @('-p', '2222', 'VM1_SSH_TARGET') }     # a private wrapper may set $vm1 first
 $gateway = $(if ($env:ATLAS_LLM_URL) { $env:ATLAS_LLM_URL } else { 'http://VM2_TAILSCALE_IP:3001/v1' })   # -Local only
 $gatewayKey = "$env:USERPROFILE\sidaarth\freellm-local\secrets\unified_key.txt"       # -Local only
 

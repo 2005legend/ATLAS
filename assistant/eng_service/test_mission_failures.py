@@ -330,6 +330,15 @@ def test_paid_model_needs_a_cap_and_stops_at_it(monkeypatch):
     assert not any(e.paid for e in llm.endpoints_from_env())
 
 
+def test_a_missing_key_is_named_as_the_problem(kit):
+    ep = llm.Endpoint("free", "http://gw/v1", "", {"smart": "a", "fast": "a"})
+    with pytest.raises(llm.Outage, match="key file is missing"):
+        llm.Client([ep]).chat("smart", "s", "u")
+    kit.llm.endpoints = [ep]
+    kit.crew.ops.check_health()
+    assert "key file is missing" in next(h["detail"] for h in kit.call("GET", "/ops")["health"] if h["component"].startswith("Model"))
+
+
 def test_json_is_found_in_messy_replies():
     assert llm.parse_json('<think>{"a":0}</think>Sure!\n```json\n{"a": 1}\n``` done') == {"a": 1}
     with pytest.raises(llm.BadOutput):

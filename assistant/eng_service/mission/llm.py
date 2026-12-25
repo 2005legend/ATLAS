@@ -81,6 +81,9 @@ class Client:
             if ep.paid and self.spent_today() >= config.num("MISSION_PAID_DAILY_CAP", 0):
                 why.append("paid: daily cap reached")
                 continue
+            if not ep.key:
+                why.append(f"{ep.name}: the key file is missing or empty")
+                continue
             for n in range(self.passes):
                 if why and why[-1] == f"{ep.name} gateway unreachable":
                     break
