@@ -63,7 +63,8 @@ def create_goal(body: GoalIn, response: Response, who: str = Depends(intake_auth
                                    project=body.project.strip(), source=who)
     if dup:
         response.status_code = 200
-    return {"id": g["session_id"], "title": g["title"], "state": g["state"], "duplicate": dup, "crew_running": _crew() is not None}
+    return {"id": g["session_id"], "title": g["title"], "state": g["state"], "duplicate": dup, "crew_running": _crew() is not None,
+            "messages_on": config.env("MISSION_NOTIFY", "off") == "telegram"}
 
 
 @router.get("/goals", dependencies=[Depends(intake_auth)])

@@ -110,7 +110,7 @@ def main() -> int:
             spec.loader.exec_module(tg)
 
             r = tg.team_start("Do small models reason? Compare both sides")
-            check("T1 a Telegram message becomes a goal", r.get("goal_id") and not r["already_existed"], str(r))
+            check("T1 a Telegram message becomes a goal", r.get("goal_id") and not r["already_existed"] and "No message is sent" in r["note"], str(r))
             check("T2 the same message again does not start a second one", tg.team_start("do small models reason? compare both sides")["already_existed"])
             state(r["goal_id"], "done")
             s = tg.team_status(r["goal_id"])

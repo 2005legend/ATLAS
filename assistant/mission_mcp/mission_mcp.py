@@ -55,6 +55,8 @@ def team_start(goal: str, kind: str = "auto", depth: str = "standard", priority:
     if "id" not in r:
         return r
     out = {"goal_id": r["id"], "title": r["title"], "already_existed": r["duplicate"]}
+    out["note"] = ("The user gets a message when it finishes." if r.get("messages_on") else
+                   f"No message is sent when it finishes. Do not promise one: tell the user to ask you about goal {r['id']} in a few minutes.")
     if not r["crew_running"]:
         out["warning"] = "saved, but the agent team is switched off, so nothing will happen yet"
     return out
