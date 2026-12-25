@@ -338,3 +338,14 @@ T=$(cat /data/pa/token)
 curl -s -X POST 127.0.0.1:8100/tasks -H "Authorization: Bearer $T" -H 'Content-Type: application/json' \
   -d '{"title":"Renew library card","due":"by Friday","category":"personal"}'
 ```
+
+## Agent team (after docs/11 is set up)
+
+| Say in Telegram | What happens |
+|---|---|
+| "Research whether creatine helps memory, compare studies" | a goal for the team; you get its number |
+| "Write a LinkedIn draft about my survey paper" | draft with sources, waits for your approval on the dashboard |
+| "How is goal 12 going?" / "What did they find?" | status, or the result with its links |
+| "Pause goal 12" / "Cancel goal 12" | stops at the next safe point |
+
+Laptop: `.\laptop\mission.ps1` opens the dashboard; `-Local` runs a copy with sample tasks.

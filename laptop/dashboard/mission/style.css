@@ -33,6 +33,7 @@ h3{font-size:15px;margin:0;font-weight:650}
 #banner{background:#2a1018;border:1px solid var(--red);border-radius:8px;padding:10px 14px;margin-bottom:16px;max-width:1500px}
 p{margin:0 0 10px}a{color:#7fb0ff}
 .mute{color:var(--mute)}.small{font-size:13px}.mono{font-family:var(--mono);font-size:12.5px}.right{margin-left:auto}
+.nowrap,td .tag{white-space:nowrap}
 .row{display:flex;gap:9px;align-items:center;flex-wrap:wrap}
 .stack{display:grid;gap:12px}
 .empty{color:var(--mute);padding:18px;border:1px dashed var(--line);border-radius:8px}

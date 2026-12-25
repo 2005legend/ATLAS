@@ -15,7 +15,9 @@ if [ -f /data/eng/eng.db ]; then
   python3 -c "import sqlite3,sys;s=sqlite3.connect(sys.argv[1]);d=sqlite3.connect(sys.argv[2]);s.backup(d)" /data/eng/eng.db "$T/eng/eng.db"
 fi
 cp /data/eng/token "$T/eng/" 2>/dev/null || true
+cp /data/eng/intake-token /data/eng/mission.env "$T/eng/" 2>/dev/null || true
 cp /data/eng/service/*.py "$T/eng/service/"
+[ -d /data/eng/service/mission ] && mkdir -p "$T/eng/service/mission" && cp /data/eng/service/mission/*.py "$T/eng/service/mission/"
 cp /data/eng/service/requirements.txt "$T/eng/service/" 2>/dev/null || true
 ENG_EXTRA=()
 if [ -d /data/eng/artifacts ]; then

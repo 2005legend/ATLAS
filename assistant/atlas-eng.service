@@ -10,6 +10,8 @@ Environment=ENG_ROOT=/data/eng
 Environment=ENG_BRIDGE_TOKEN_FILE=/data/eng/bridge-token
 Environment=ENG_POLL_INTERVAL_S=2
 Environment=ENG_DIFF_INTERVAL_S=5
+# Mission Control (agent team): settings in this file switch it on; without the file the service behaves as before.
+EnvironmentFile=-/data/eng/mission.env
 ExecStart=/data/eng/service/.venv/bin/uvicorn app:app --host 127.0.0.1 --port 8110 --log-level warning
 Restart=on-failure
 RestartSec=5

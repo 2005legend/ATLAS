@@ -343,7 +343,7 @@ def resolver(table):
 
 @pytest.mark.parametrize("url", ["file:///etc/passwd", "http://user:pw@a.com/", "http://a.com:8100/x", "http://vm1/", "http://lo/", "http://meta/", "http://lan/"])
 def test_fetch_refuses_internal_addresses(url):
-    table = {"a.com": "93.184.216.34", "vm1": "100.77.158.108", "lo": "127.0.0.1", "meta": "169.254.169.254", "lan": "192.168.1.5"}
+    table = {"a.com": "93.184.216.34", "vm1": "100.64.0.5", "lo": "127.0.0.1", "meta": "169.254.169.254", "lan": "192.168.1.5"}
     with pytest.raises(web.ToolError):
         web.check_public(url, resolver(table))
 
@@ -396,3 +396,22 @@ def test_draft_checks():
             "\n\n## What we don't know\n\n" + "This paragraph is long as well but it lists the gaps that remain and so it needs no source number at all.")
     assert [i.severity for i in agents.check_draft(text, {1}, 0)] == ["medium"]
     assert {i.severity for i in agents.check_draft(text.replace("[1]", "[4]"), {1}, 1)} == {"high", "medium"}
+
+
+# ---------- migration ----------
+def test_migration_backs_up_adds_tables_once_and_old_rows_survive(tmp_path):
+    import sqlite3
+    import subprocess
+    db, script = tmp_path / "eng.db", str(__import__("pathlib").Path(eng.__file__).with_name("migrate_m3.py"))
+    c = sqlite3.connect(db)
+    c.executescript(eng.SCHEMA)
+    c.execute("INSERT INTO sessions (title, created_at, updated_at) VALUES ('old','x','x')")
+    c.commit()
+    c.close()
+    run = lambda *a: subprocess.run([sys.executable, script, "--db", str(db), *a], capture_output=True, text=True)  # noqa: E731
+    assert "table mc_goals" in run("--check").stdout and "applied" in run("--apply", "--backup-dir", str(tmp_path / "b")).stdout
+    assert run("--check").stdout.strip() == "nothing to do" and len(list((tmp_path / "b").glob("pre-m3-*.db"))) == 1
+    c = sqlite3.connect(db)
+    assert c.execute("SELECT title FROM sessions").fetchall() == [("old",)]
+    c.executescript(eng.SCHEMA)                       # what the older service does at startup
+    c.close()

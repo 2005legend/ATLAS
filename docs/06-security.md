@@ -61,3 +61,12 @@ the sandbox, and an interrupted task is never re-run automatically. The freellma
   only works against freellmapi, which the firewall limits to localhost, VM 1 and the laptop.
 - Free model providers, and on InstaBox the TLS-inspecting proxy, can see prompts. Keep secrets out of chats.
 - The reminder worker stores reminder text at Cloudflare.
+
+## Agent team (Mission Control)
+
+- `atlas-eng` listens on loopback only; the laptop reaches it through an SSH tunnel.
+- Two tokens: the service token (dashboard server only, never sent to the browser) and an intake token for Hermes that cannot approve,
+  read memory, or change settings.
+- Agents that read the web hold no write tools. Page text is treated as data, quotes are checked against the page, and `fetch` refuses
+  private, loopback and Tailscale addresses, also after redirects.
+- Changes to tasks and reminders, build plans, build results and content need a person. Accepted builds are not merged.

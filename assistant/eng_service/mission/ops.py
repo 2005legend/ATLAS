@@ -43,7 +43,8 @@ def next_run(spec: str, after: float) -> float:
 def seed(c) -> None:
     for id_, name, agent, spec, payload, on in DEFAULTS:
         c.execute("INSERT OR IGNORE INTO mc_schedules (id, name, agent, spec, payload, enabled, next_run) VALUES (?,?,?,?,?,?,?)",
-                  (id_, name, agent, spec, json.dumps(payload), on, next_run(spec, time.time())))
+                  (id_, name, agent, spec, json.dumps(payload), on,
+                   time.time() if id_ == "health" else next_run(spec, time.time())))        # check health right away on a new install
 
 
 class Ops:

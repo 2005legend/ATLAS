@@ -130,6 +130,7 @@ Follow the docs in order. Each step ends with a command that tells you whether i
 8. [Troubleshooting: every problem we hit](docs/08-troubleshooting.md)
 9. [Command reference: what to say to the bot, slash commands, admin commands, API](docs/09-commands.md)
 10. [Setup commands, in order: every terminal command for a fresh install](docs/10-setup-commands.md)
+11. [Mission Control: the agent team, its dashboard, setup and rollback](docs/11-mission-control.md)
 
 In a hurry? Follow [doc 10](docs/10-setup-commands.md) from top to bottom; docs 2–7 explain the why.
 
