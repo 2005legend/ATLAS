@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import shlex
+import subprocess
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -57,18 +59,18 @@ class Ctx:
             c.execute("UPDATE mc_runs SET heartbeat_at=?, step=? WHERE id=?", (ts, step[:160], self.task["run_id"]))
 
     # -- model
-    def llm(self, system: str, user: str, max_tokens: int = 1800) -> str:
+    def llm(self, system: str, user: str, max_tokens: int = 1800, tier: str = "") -> str:
         self.checkpoint("thinking")
         started = time.monotonic()
-        r = self.crew.llm.chat(self.agent.tier, system, user, max_tokens)
+        r = self.crew.llm.chat(tier or self.agent.tier, system, user, max_tokens)
         with self.crew.eng.tx() as c:
             c.execute("UPDATE mc_runs SET model=?, tokens_in=tokens_in+?, tokens_out=tokens_out+?, cost=cost+? WHERE id=?",
                       (r.model[:120], r.tokens_in, r.tokens_out, r.cost, self.task["run_id"]))
             self._log(c, "model", {"prompt_chars": len(system) + len(user), "model": r.model}, r.text[:600], True, started)
         return r.text
 
-    def ask(self, system: str, user: str, model, max_tokens: int = 1800):
-        return llm.ask_json(self.llm, system, user, model, max_tokens)
+    def ask(self, system: str, user: str, model, max_tokens: int = 1800, tier: str = ""):
+        return llm.ask_json(lambda s, u, n: self.llm(s, u, n, tier), system, user, model, max_tokens)
 
     # -- tools
     def tool(self, name: str, fn, args: dict, describe):
@@ -170,7 +172,7 @@ class Crew:
         self.workers, self.active, self._lock = workers, 0, threading.Lock()
         self.thread: threading.Thread | None = None
         self.ops = ops.Ops(self)
-        self.last_tick = 0.0
+        self.last_tick = self._woke = 0.0
 
     @classmethod
     def from_env(cls, eng) -> "Crew":
@@ -188,6 +190,26 @@ class Crew:
 
     def bridge(self):
         return self.eng._bridge
+
+    def wake_vm2(self) -> None:
+        """VM 2 pauses when idle. Run the configured wake command (the project's wake_vm2.py), at most every three minutes."""
+        cmd = config.env("MISSION_WAKE_CMD")
+        with self._lock:
+            if not cmd or time.time() - self._woke < 180:
+                return
+            self._woke = time.time()
+
+        def run() -> None:
+            try:
+                r = subprocess.run(shlex.split(cmd), capture_output=True, timeout=150, stdin=subprocess.DEVNULL)
+                ok = r.returncode == 0
+            except (OSError, subprocess.TimeoutExpired) as e:
+                ok = False
+                log.warning("wake command failed: %s", type(e).__name__)
+            if ok:        # it is up again: do not sit out the backoff
+                with self.eng.tx() as c:
+                    c.execute("UPDATE mc_tasks SET not_before=0 WHERE outage_since IS NOT NULL")
+        threading.Thread(target=run, name="wake-vm2", daemon=True).start()
 
     # -- lifecycle
     def start(self) -> None:
@@ -259,6 +281,8 @@ class Crew:
             how, error = "fail", str(e)
         except Exception as e:
             how, error = "retry", f"{type(e).__name__}: {e}"
+        if how == "outage":
+            self.wake_vm2()
         with eng.tx() as c:
             if how == "stopped" or not store.owns(c, task):
                 store.end_run(c, task["run_id"], "stopped", error)

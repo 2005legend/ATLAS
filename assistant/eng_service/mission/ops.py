@@ -139,7 +139,7 @@ class Ops:
             self._mark("mc_actions", r["id"], "applying")
             try:
                 out = self.crew.pa.write(path, body)
-                state, result = "applied", str(out.get("due") or out.get("id") or "saved")
+                state, result = "applied", str(out.get("due_local") or out.get("due") or out.get("id") or "saved")
             except llm.Outage as e:
                 self._mark("mc_actions", r["id"], "approved", str(e))       # it never arrived: safe to try again
                 return

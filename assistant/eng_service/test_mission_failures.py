@@ -1,6 +1,8 @@
 """Outages, retries, restarts, cancellation, limits: what happens when things go wrong."""
 from __future__ import annotations
 
+import json
+import sys
 import threading
 import time
 
@@ -30,6 +32,19 @@ def test_gateway_outage_waits_without_using_attempts_then_recovers(kit):
         kit.now()
         kit.go()
     assert kit.state(gid) == "done" and kit.tasks(gid, "compare")[0]["attempts"] == 1
+
+
+def test_outage_runs_the_wake_command_once_and_work_resumes_at_once(kit, monkeypatch, tmp_path):
+    mark = tmp_path / "woke"
+    monkeypatch.setenv("MISSION_WAKE_CMD", f'"{sys.executable.replace(chr(92), "/")}" -c "open(\'{mark.as_posix()}\',\'a\').write(\'x\')"')
+    kit.llm.script["intake"] = [llm.Outage("asleep")]
+    gid = kit.goal()
+    kit.go()
+    end = time.time() + 10
+    while kit.state(gid) != "done" and time.time() < end:
+        kit.go()
+        time.sleep(0.1)
+    assert kit.state(gid) == "done" and mark.read_text() == "x"
 
 
 def test_outage_for_a_whole_day_gives_up(kit):
@@ -64,6 +79,24 @@ def test_one_failed_investigation_is_reported_as_a_gap(kit):
     states = sorted(t["state"] for t in kit.tasks(gid, "investigate"))
     gaps = next(h for h in kit.get(gid)["handoffs"] if h["kind"] == "comparison")["payload"]["gaps"]
     assert states == ["done", "done", "failed"] and kit.state(gid) == "done" and any("Practical cost" in x for x in gaps)
+
+
+def test_a_refusing_source_is_replaced_by_another_allowed_one(kit):
+    kit.web.fail = {"arxiv"}
+    kit.llm.script["queries"] = [{"queries": [{"provider": "arxiv", "query": "small model reasoning"}]}]
+    gid = kit.goal(depth="quick")
+    kit.go()
+    assert kit.state(gid) == "done" and {p for p, _ in kit.web.searches} > {"arxiv"} and kit.tasks(gid, "investigate")[0]["attempts"] == 1
+
+
+def test_wikipedia_is_only_used_with_contact_details(monkeypatch):
+    w, seen = web.Web(httpx.MockTransport(lambda r: seen.append(r.headers["user-agent"]) or httpx.Response(200, json={}))), []
+    assert "wikipedia" not in w.providers()
+    with pytest.raises(web.ToolError):
+        w.search("wikipedia", "creatine")
+    monkeypatch.setenv("MISSION_CONTACT", "https://example.org/bot")
+    w.search("wikipedia", "creatine")
+    assert "example.org/bot" in seen[0]
 
 
 def test_all_investigations_failing_fails_the_goal(kit):
@@ -261,12 +294,28 @@ def ok(text="hi"):
     return httpx.Response(200, json={"model": "m1", "choices": [{"message": {"content": text}}], "usage": {"prompt_tokens": 3, "completion_tokens": 2}})
 
 
-def test_client_retries_then_reports_an_outage():
+def test_client_tries_the_next_model_then_reports_an_outage():
     seen = []
-    c = client(lambda r: seen.append(1) or (httpx.Response(502) if len(seen) < 3 else ok()))
-    assert c.chat("smart", "s", "u").tokens_in == 3 and len(seen) == 3
+
+    def handler(r):
+        m = json.loads(r.content)["model"]
+        seen.append(m)
+        if m == "slow":
+            raise httpx.ReadTimeout("slow")
+        return httpx.Response(502) if m == "bad" else ok()
+    eps = [llm.Endpoint("free", "http://gw/v1", "k" * 12, {"smart": "bad,slow,good", "fast": "bad"})]
+    c = llm.Client(eps, transport=httpx.MockTransport(handler), sleep=lambda s: None)
+    assert c.chat("smart", "s", "u").tokens_in == 3 and seen == ["bad", "slow", "good"]
     with pytest.raises(llm.Outage, match="HTTP 502"):
-        client(lambda r: httpx.Response(502)).chat("smart", "s", "u")
+        c.chat("fast", "s", "u")
+
+    def dead(r):
+        tries.append(1)
+        raise httpx.ConnectTimeout("asleep")
+    tries = []
+    with pytest.raises(llm.Outage, match="unreachable"):
+        client(dead).chat("smart", "s", "u")
+    assert len(tries) == 1              # one connection attempt is enough to know the gateway is asleep
 
 
 def test_paid_model_needs_a_cap_and_stops_at_it(monkeypatch):
@@ -322,6 +371,24 @@ def test_quote_matching_ignores_only_formatting():
     text = "The model\u2019s score rose from 41.2% to 57.8% \u2014 a large gain."
     assert web.quote_in('model\'s score rose from 41.2% to 57.8%', text) and not web.quote_in("score rose from 41.2% to 75.8%", text)
     assert not web.quote_in("a gain", text)
+
+
+def test_long_queries_that_find_nothing_are_retried_shorter(monkeypatch):
+    monkeypatch.setattr(web.time, "sleep", lambda s: None)
+    seen = []
+
+    def handler(r):
+        q = r.url.params["q"]
+        seen.append(q)
+        items = [] if len(q.split()) > 3 else [{"full_name": "a/b", "html_url": "https://github.com/a/b", "description": "d", "stargazers_count": 1}]
+        return httpx.Response(200, json={"items": items})
+    hits = web.Web(httpx.MockTransport(handler)).search("github", "the impact of synthetic data on small language model reasoning")
+    assert len(hits) == 1 and seen[1] == "synthetic data small"
+
+
+def test_citation_styles_are_normalised():
+    t = agents.tidy("**Results**\n\nA is true\u30102\u2020L3\u3011. B too [1, 3]. C [T7C1]. In 2024 (12) cases (2).", {"T7C1": 4})
+    assert agents.cites(t) == [1, 2, 3, 4] and "## Results" in t and "(12) cases [2]." in t
 
 
 def test_draft_checks():

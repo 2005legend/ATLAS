@@ -65,13 +65,13 @@ def idem(kind: str, text: str, ref: str = "") -> str:
 
 def create_goal(c, text: str, *, kind: str = "auto", source: str = "dashboard", source_ref: str = "",
                 priority: str = "medium", project: str = "", depth: str = "standard") -> tuple[sqlite3.Row, bool]:
-    """(goal, duplicate). The same request while one is active, or within ten minutes, is the same goal."""
+    """(goal, duplicate). The same request while one is active, or finished within ten minutes, is the same goal."""
     app = _app()
     text = clean(text.strip())
     key = idem(kind, text, source_ref if source == "schedule" else "")
     recent = (datetime.now(timezone.utc) - timedelta(minutes=10)).isoformat(timespec="seconds")
     dup = c.execute(f"SELECT * FROM mc_goals WHERE idem_key=? AND (state IN ({','.join('?' * len(ACTIVE_GOAL))})"
-                    " OR (created_at>=? AND state!='cancelled')) ORDER BY session_id DESC LIMIT 1",
+                    " OR (created_at>=? AND state='done')) ORDER BY session_id DESC LIMIT 1",
                     (key, *ACTIVE_GOAL, recent)).fetchone()
     if dup:
         return dup, True

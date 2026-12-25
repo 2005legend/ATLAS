@@ -9,7 +9,7 @@ import time
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from html.parser import HTMLParser
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import quote, urljoin, urlsplit
 
 import httpx
 
@@ -19,6 +19,14 @@ UA = {"User-Agent": "atlas-mission/1.0 (personal research assistant)"}
 MAX_BYTES, MAX_TEXT = 2_000_000, 24_000
 INJECTION = re.compile(r"(ignore|disregard|forget) (all |any |the |your )*(previous|prior|above|earlier) (instructions|prompts?)"
                        r"|you are now (a|an|in) |system prompt|reveal your (instructions|prompt)", re.I)
+
+
+STOP = set("a an and are as at be by can do does for from how in is it its of on or that the their to vs versus was what when which"
+           " who why will with about into than your my best most compare comparison impact effect use using".split())
+
+
+def key_terms(query: str) -> list[str]:
+    return [w for w in re.findall(r"[^\W_][\w.+-]*", query) if w.lower() not in STOP]
 
 
 class ToolError(Exception):
@@ -115,8 +123,10 @@ class Web:
 
     # -- search
     def providers(self) -> list[str]:
-        base = ["wikipedia", "arxiv", "openalex", "hackernews", "github"]
-        return base + (["web"] if config.env("MISSION_SEARXNG_URL") else [])
+        """What may be searched now. Wikipedia's robot policy asks for contact details in the User-Agent; those are the owner's,
+        so it is used only when MISSION_CONTACT is set."""
+        return ((["web"] if config.env("MISSION_SEARXNG_URL") else []) + ["europepmc", "doaj", "arxiv", "openalex"]
+                + (["wikipedia"] if config.env("MISSION_CONTACT") else []) + ["hackernews", "github"])
 
     def search(self, provider: str, query: str, limit: int = 5) -> list[Hit]:
         query = " ".join(query.split())[:200]
@@ -128,12 +138,19 @@ class Web:
         if gap > 0:
             time.sleep(gap)              # arXiv asks for at most one request every three seconds
         self._last[provider] = time.monotonic()
-        return getattr(self, f"_{provider}")(query, limit)
+        run = getattr(self, f"_{provider}")
+        hits = run(query, limit)
+        terms = key_terms(query)
+        if not hits and len(terms) > 2:          # these APIs require every word, so a long query often finds nothing
+            time.sleep(3.0 if provider == "arxiv" else 0.3)
+            hits = run(" ".join(terms[:3] if len(terms) > 3 else terms[:2]), limit)
+        return hits
 
-    def _api(self, url: str, params: dict) -> httpx.Response:
+    def _api(self, url: str, params: dict, contact: bool = False) -> httpx.Response:
+        headers = {"User-Agent": f"atlas-mission/1.0 ({config.env('MISSION_CONTACT')})"} if contact else None
         for attempt in (0, 1):
             try:
-                r = self.http.get(url, params=params)
+                r = self.http.get(url, params=params, headers=headers)
             except httpx.HTTPError as e:
                 if attempt:
                     raise ToolError(f"{urlsplit(url).hostname}: {type(e).__name__}") from None
@@ -148,7 +165,7 @@ class Web:
     def _wikipedia(self, q, n):
         d = self._api("https://en.wikipedia.org/w/api.php", {
             "action": "query", "format": "json", "generator": "search", "gsrsearch": q, "gsrlimit": n,
-            "prop": "extracts|info", "exintro": 1, "explaintext": 1, "exlimit": n, "inprop": "url"}).json()
+            "prop": "extracts|info", "exintro": 1, "explaintext": 1, "exlimit": n, "inprop": "url"}, contact=True).json()
         pages = sorted((d.get("query") or {}).get("pages", {}).values(), key=lambda p: p.get("index", 99))
         return [Hit("wikipedia", p["title"], p["fullurl"], p.get("extract", "")[:400], p.get("touched", "")[:10])
                 for p in pages]
@@ -156,7 +173,7 @@ class Web:
     def _arxiv(self, q, n):
         words = re.findall(r"[A-Za-z0-9-]{2,}", q)[:8]
         r = self._api("https://export.arxiv.org/api/query", {
-            "search_query": " AND ".join(f"all:{w}" for w in words), "max_results": n, "sortBy": "relevance"})
+            "search_query": " AND ".join(f"all:{w}" for w in words if w.lower() not in STOP), "max_results": n, "sortBy": "relevance"})
         ns = {"a": "http://www.w3.org/2005/Atom"}
         out = []
         for e in ET.fromstring(r.text).findall("a:entry", ns):
@@ -178,8 +195,31 @@ class Web:
                                w.get("publication_date") or "", text))
         return out
 
+    def _europepmc(self, q, n):
+        d = self._api("https://www.ebi.ac.uk/europepmc/webservices/rest/search", {
+            "query": " ".join(key_terms(q)), "format": "json", "pageSize": n, "resultType": "core"}).json()
+        out = []
+        for r in (d.get("resultList") or {}).get("result", []):
+            text = _clean(r.get("abstractText", ""))
+            if r.get("title") and text:
+                url = f"https://doi.org/{r['doi']}" if r.get("doi") else f"https://europepmc.org/article/{r['source']}/{r['id']}"
+                out.append(Hit("europepmc", _clean(r["title"]), url, text[:400], r.get("firstPublicationDate") or "", text))
+        return out
+
+    def _doaj(self, q, n):
+        d = self._api("https://doaj.org/api/search/articles/" + quote(" ".join(key_terms(q)), safe=""), {"pageSize": n}).json()
+        out = []
+        for r in d.get("results", []):
+            b = r.get("bibjson") or {}
+            doi = next((i["id"] for i in b.get("identifier", []) if i.get("type") == "doi" and i.get("id")), "")
+            url = f"https://doi.org/{doi}" if doi else next((x["url"] for x in b.get("link", []) if x.get("url", "").startswith("http")), "")
+            text = _clean(b.get("abstract", ""))
+            if b.get("title") and text and url:
+                out.append(Hit("doaj", _clean(b["title"]), url, text[:400], str(b.get("year") or ""), text))
+        return out
+
     def _hackernews(self, q, n):
-        d = self._api("https://hn.algolia.com/api/v1/search", {"query": q, "tags": "story", "hitsPerPage": n}).json()
+        d = self._api("https://hn.algolia.com/api/v1/search", {"query": q, "tags": "story", "hitsPerPage": n, "optionalWords": " ".join(key_terms(q)[2:])}).json()
         return [Hit("hackernews", h["title"], h["url"], f"{h.get('points') or 0} points on Hacker News",
                     (h.get("created_at") or "")[:10]) for h in d.get("hits", []) if h.get("url") and h.get("title")]
 
@@ -235,7 +275,7 @@ def norm(s: str) -> str:
     return " ".join(re.sub(r"[^\w%.$]+", " ", s.replace("\u2013", "-").replace("\u2014", "-")).split())
 
 
-def quote_in(quote_text: str, text: str) -> bool:
+def quote_in(quoted: str, text: str) -> bool:
     """True when the quote really is in the text (case, spacing and punctuation aside)."""
-    q = norm(quote_text).strip(" .")
+    q = norm(quoted).strip(" .")
     return len(q) >= 12 and q in norm(text)

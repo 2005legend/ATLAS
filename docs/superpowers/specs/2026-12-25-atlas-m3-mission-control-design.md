@@ -29,7 +29,7 @@ Both VMs idle-pause. Nothing on them runs while paused except the Cloudflare wor
 4. **Bounded workflows, not free-running agents.** Each role is a short, budgeted program around model calls. Free
    models are too unreliable for open-ended loops, and bounded steps can be replayed and tested. Cost: agents cannot
    invent a new workflow. Change this if a stronger model becomes the default.
-5. **Research sources are key-free public APIs** (Wikipedia, arXiv, OpenAlex, Hacker News, GitHub) plus an optional
+5. **Research sources are key-free public APIs** (Europe PMC, DOAJ, arXiv, OpenAlex, Hacker News, GitHub; Wikipedia only with `MISSION_CONTACT` set, as its robot policy requires) plus an optional
    SearXNG URL. **Limit: without SearXNG there is no general web search**, so shopping, local or news questions are
    weak. Alternatives: SearXNG container on VM 1 (free, needs an install) or a paid search API.
 6. **Paid fallback model stays off.** It needs `MISSION_PAID_DAILY_CAP` above 0. Free-tier limits decide throughput.
