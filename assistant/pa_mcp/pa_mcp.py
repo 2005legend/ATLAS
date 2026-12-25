@@ -11,12 +11,14 @@ import os
 import urllib.error
 import urllib.parse
 import urllib.request
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Literal
 
 from mcp.server.fastmcp import FastMCP
 
 HERE = Path(__file__).resolve().parent
+IST = timezone(timedelta(minutes=int(os.environ.get("PA_UTC_OFFSET_MIN", "330"))))      # India has no daylight saving time
 URL = os.environ.get("PA_URL", "http://127.0.0.1:8100").rstrip("/")
 TOKEN_FILE = Path(os.environ.get("PA_TOKEN_FILE", "/data/pa/token"))
 Priority = Literal["low", "medium", "high", "urgent"]
@@ -321,9 +323,33 @@ def reminder_add(text: str, when: str | None = None,
 
 
 @mcp.tool()
-def reminder_list(status: Literal["pending", "sent", "cancelled", "failed", "all"] = "pending") -> dict:
-    """List reminders (upcoming by default). Reminder messages show their id like [#r1a2b3c4d]."""
-    return _call("GET", "/reminders", query={"status": status})
+def reminder_list(status: Literal["pending", "sent", "cancelled", "failed", "all"] = "pending", day: str | None = None) -> dict:
+    """List reminders (upcoming by default). Reminder messages show their id like [#r1a2b3c4d].
+    For a question about one day ALWAYS pass day ("today", "tomorrow", "Friday", "1 January"): the answer then holds exactly
+    that day's reminders, repeating ones included. Report all of them."""
+    if not day:
+        return _call("GET", "/reminders", query={"status": status})
+    when = _call("POST", "/parse_time", {"text": day})
+    if "utc" not in when:
+        return when
+    got = _call("GET", "/reminders", query={"status": "pending", "limit": 200})
+    if "reminders" not in got:
+        return got
+    return _for_day(got["reminders"], datetime.fromisoformat(when["utc"].replace("Z", "+00:00")).astimezone(IST).date())
+
+
+def _for_day(reminders: list[dict], day: date) -> dict:
+    """The pending reminders that fire on `day`, counting repeats from their next due date on."""
+    out = []
+    for r in reminders:
+        due = datetime.fromisoformat(r["due_utc"].replace("Z", "+00:00")).astimezone(IST)
+        first, rep = due.date(), r.get("repeat") or "none"
+        hit = day == first or day > first and (rep == "daily" or rep == "weekdays" and day.weekday() < 5
+                                               or rep == "weekly" and day.weekday() == first.weekday() or rep == "monthly" and day.day == first.day)
+        if hit:
+            out.append({"id": r["id"], "time": f"{due:%H:%M}", "text": r["text"], "repeat": rep})
+    out.sort(key=lambda x: x["time"])
+    return {"day": f"{day:%a %d %b %Y}", "count": len(out), "reminders": out}
 
 
 @mcp.tool()

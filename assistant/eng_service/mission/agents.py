@@ -58,7 +58,7 @@ def intake(ctx) -> Result:
             " in the owner's repository; day_plan = plan the owner's own day or tasks.\n"
             f"For research and content give {'exactly 1 investigation' if n == 1 else f'2 to {n} investigations'} that do not"
             " overlap: different sub-questions, or one looking for evidence against the obvious answer.\n"
-            f"providers: choose 1 to 3 from {have}. web = everything; wikipedia = background; arxiv = computer science, physics, maths;"
+            f"providers: choose 1 to 3 from {have}. web = general web search: products, prices, places, news, how-to, anything recent; wikipedia = background; arxiv = computer science, physics, maths;"
             " europepmc = medicine, health, biology; doaj = journals in every field; hackernews = practitioner articles and tech news; github = software projects; openalex = any field, often overloaded.",
             f"Goal: {g['goal']}\nRequested kind: {kind}\nToday: {ctx.today()}"
             + (f"\nEarlier work that may help:\n- " + "\n- ".join(memory) if memory else ""), _Intake)
@@ -246,13 +246,16 @@ def _read(ctx, h: web.Hit):
             return h.url, h.title, h.text + "\n" + p.text, "page", p.flagged
         except web.ToolError:
             pass
-    if h.text:                       # the search API already returned the abstract
+    if h.text and h.provider != "web":                       # the search API already returned the abstract
         return h.url, h.title, h.text, "abstract", bool(web.INJECTION.search(h.text))
     try:
         p = ctx.tool("fetch", lambda: ctx.web.fetch(h.url), {"url": h.url}, lambda r: f"{len(r.text)} characters")
     except web.ToolError:
+        if len(h.text) >= 200:       # the page refused us, but the search returned its relevant passages
+            return h.url, h.title, h.text, "excerpt", bool(web.INJECTION.search(h.text))
         return None
-    return h.url, h.title or p.title, p.text, "page", p.flagged
+    text = p.text + ("\n" + h.text if h.text else "")
+    return h.url, h.title or p.title, text, "page", p.flagged or bool(web.INJECTION.search(h.text))
 
 
 # ---------- comparison (Sage) ----------
@@ -342,7 +345,7 @@ def write(ctx) -> Result:
         raise BadOutput("the draft cites no collected source")
     full = text + "\n\n## Sources\n" + "\n".join(
         f"{n}. [{src[n]['title']}]({src[n]['url']}) ({src[n]['provider']}, {src[n]['published'] or 'undated'}"
-        + (", abstract only" if src[n]["scope"] == "abstract" else "") + ")" for n in cited if n in src)
+        + (f", {src[n]['scope']} only" if src[n]["scope"] != "page" else "") + ")" for n in cited if n in src)
 
     def apply(c):
         aid, v = store.add_artifact(c, ctx.task, "draft", ctx.goal_title(c), full)

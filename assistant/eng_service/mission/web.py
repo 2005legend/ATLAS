@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import html
 import ipaddress
+import json
 import re
 import socket
 import time
@@ -125,7 +126,7 @@ class Web:
     def providers(self) -> list[str]:
         """What may be searched now. Wikipedia's robot policy asks for contact details in the User-Agent; those are the owner's,
         so it is used only when MISSION_CONTACT is set."""
-        return ((["web"] if config.env("MISSION_SEARXNG_URL") else []) + ["europepmc", "doaj", "arxiv", "openalex"]
+        return ((["web"] if config.env("MISSION_WEB", "free") != "off" else []) + ["europepmc", "doaj", "arxiv", "openalex"]
                 + (["wikipedia"] if config.env("MISSION_CONTACT") else []) + ["hackernews", "github"])
 
     def search(self, provider: str, query: str, limit: int = 5) -> list[Hit]:
@@ -229,6 +230,59 @@ class Web:
                     (r.get("pushed_at") or "")[:10]) for r in d.get("items", [])]
 
     def _web(self, q, n):
+        """General web search. Own SearXNG if there is one; otherwise the public free tiers of Parallel and Exa, which need no
+        key or account (Hermes uses the same two). They see the search words, nothing about the owner."""
+        why = []
+        for fn in ([self._searxng] if config.env("MISSION_SEARXNG_URL") else []) + [self._parallel, self._exa]:
+            try:
+                hits = fn(q, n)
+            except (ToolError, ValueError, KeyError, TypeError, AttributeError) as e:
+                why.append(f"{fn.__name__[1:]}: {e}" if isinstance(e, ToolError) else f"{fn.__name__[1:]}: unexpected reply")
+                continue
+            if hits:
+                return hits
+        if why:
+            raise ToolError("; ".join(why)[:300])
+        return []
+
+    def _mcp(self, url: str, tool: str, args: dict) -> str:
+        try:
+            r = self.http.post(url, json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool, "arguments": args}},
+                               headers={"Accept": "application/json, text/event-stream"}, timeout=30)
+        except httpx.HTTPError as e:
+            raise ToolError(type(e).__name__) from None
+        if r.status_code != 200:
+            raise ToolError(f"HTTP {r.status_code}")
+        body = r.content.decode("utf-8", errors="replace").strip()
+        if not body.startswith("{"):                                   # server-sent events: the answer is on a data: line
+            body = next((ln[5:].strip() for ln in re.split(r"\r\n|\r|\n", body) if ln.startswith("data:")), "{}")
+        d = json.loads(body)
+        res = d.get("result") or {}
+        text = next((c["text"] for c in res.get("content") or [] if c.get("text")), "")
+        if d.get("error") or res.get("isError") or not text:
+            raise ToolError(str((d.get("error") or {}).get("message") or text or "empty reply")[:160])
+        return text
+
+    def _parallel(self, q, n):
+        d = json.loads(self._mcp("https://search.parallel.ai/mcp", "web_search", {"objective": q, "search_queries": [q]}))
+        out = []
+        for r in (d.get("results") or [])[:n]:
+            text = "\n".join(r.get("excerpts") or [])
+            if r.get("url"):
+                out.append(Hit("web", _clean(r.get("title") or r["url"]), r["url"], _clean(text)[:400], (r.get("publish_date") or "")[:10], text[:MAX_TEXT]))
+        return out
+
+    def _exa(self, q, n):
+        out = []
+        for block in self._mcp("https://mcp.exa.ai/mcp", "web_search_exa", {"query": q, "numResults": n}).split("\n---\n"):
+            get = lambda k: (re.search(rf"(?m)^{k}: *(.+)$", block) or ["", ""])[1].strip()  # noqa: E731,B023
+            text = block.split("Highlights:", 1)[-1].strip()
+            if get("URL"):
+                date = get("Published")[:10]
+                out.append(Hit("web", _clean(get("Title") or get("URL")), get("URL"), _clean(text)[:400], date if date[:2] == "20" else "", text[:MAX_TEXT]))
+        return out[:n]
+
+    def _searxng(self, q, n):
         d = self._api(config.env("MISSION_SEARXNG_URL").rstrip("/") + "/search", {"q": q, "format": "json"}).json()
         return [Hit("web", _clean(r.get("title", "")), r["url"], _clean(r.get("content", ""))[:400],
                     (r.get("publishedDate") or "")[:10]) for r in d.get("results", [])[:n] if r.get("url")]

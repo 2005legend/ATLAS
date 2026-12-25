@@ -424,3 +424,35 @@ def test_migration_backs_up_adds_tables_once_and_old_rows_survive(tmp_path):
     assert c.execute("SELECT title FROM sessions").fetchall() == [("old",)]
     c.executescript(eng.SCHEMA)                       # what the older service does at startup
     c.close()
+
+
+# ---------- general web search ----------
+def test_free_web_search_reads_parallel_and_falls_back_to_exa():
+    import json as j
+    par = j.dumps({"results": [{"url": "https://p.example/a", "title": "P", "publish_date": "2026-12-07", "excerpts": ["price is 52,500"]}]})
+    exa = "Title: E\nURL: https://e.example/b\nPublished: 2026-07-29T07:43:30.000Z\nHighlights:\nIt costs 40,990 rupees\n---\nTitle: no url"
+    wrap = lambda t: j.dumps({"result": {"content": [{"type": "text", "text": t}]}})  # noqa: E731
+    down = []
+
+    def handler(r):
+        if r.url.host == "search.parallel.ai":
+            return httpx.Response(429) if down else httpx.Response(200, text=wrap(par))
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, text="event: message\ndata: " + wrap(exa) + "\n\n")
+    w = web.Web(httpx.MockTransport(handler))
+    h = w.search("web", "laptop price")[0]
+    assert (h.url, h.published, h.text) == ("https://p.example/a", "2026-12-07", "price is 52,500")
+    down.append(1)
+    h = w.search("web", "laptop price")
+    assert len(h) == 1 and h[0].published == "2026-07-29" and "40,990" in h[0].text
+
+
+def test_a_page_that_refuses_us_is_replaced_by_the_search_passages(kit):
+    text = "Fallback passage. " + "The small model reached 71 percent accuracy on the reasoning benchmark. " * 4
+    kit.web.providers = lambda: ["web"]
+    kit.web.search = lambda p, q, limit=5: [web.Hit("web", "Alpha", "https://a.example/x", text[:80], "2026-12-01", text)]
+    kit.web.fetch = lambda url: (_ for _ in ()).throw(web.ToolError("HTTP 403"))
+    kit.llm._pick = lambda u: {"pick": [0]}
+    gid = kit.goal(depth="quick")
+    kit.go()
+    g = kit.get(gid)
+    assert g["goal"]["state"] == "done" and g["sources"][0]["scope"] == "excerpt" and "excerpt only" in g["result"]
