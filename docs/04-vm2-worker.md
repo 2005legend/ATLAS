@@ -219,3 +219,21 @@ about 30 s because of Google's 503s; roughly 35–40 good replies a day fit in t
 
 **Check:** `hermes mcp test dsh` finds 8 tools. In Telegram: "Use DSH to write a prime checker with pytest tests
 and run them." It reports a task id and the test output within a minute or so.
+
+## Coding routes: free models, best first
+
+Jobs from Mission Control run `/usr/local/lib/atlas/coder` (`vm2/coder`) inside the usual sandbox. It tries the lines of
+`/etc/dsh/coding-routes` (`vm2/coding-routes.example`) in order:
+
+1. **OpenCode** with its free models: DeepSeek V4.1 Flash, Big Pickle, GLM 5.3 Flash. OpenCode's terms allow these only inside OpenCode, so they
+   are not in freellmapi. All share one small free allowance (one or two jobs when tested). Big Pickle may use what it sees for training.
+2. **DeepSeek harness (DSH)** on freellmapi's `auto:coding` chain: Codestral, Mistral Code, Ministral 14B, Gemini Flash-Lite.
+
+A job is done only with a commit and a passing `VERIFY:` command from the approved plan. The launcher skips OpenCode when its allowance is used up,
+waits out per-minute limits, stops silent models, and gives an unfinished try one more go. Test tools are in `/opt/atlas-dev` (FastAPI, pytest, ...).
+
+Contest of 2026-12-25, hidden tests on two real tasks: DeepSeek V4.1 Flash 14/14 (second task cut off by the allowance); DSH chain 10/14 and 7/7;
+Big Pickle did not finish before the allowance ran out. So: read the backup's work closely when a task has tricky edge cases.
+
+Coding jobs start from VM 2's private repo copy. After committing on the laptop, refresh it with `laptop\sync-vm2-repo.ps1`.
+Tests: `bash vm2/tests/coder_test.sh` (no root), `sudo bash vm2/tests/vm2_job_test.sh vm2/dsh-ctl`.

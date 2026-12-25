@@ -19,7 +19,8 @@ END=$(( $(date +%s) + ${CODER_SECONDS:-1700} ))
 
 say() { echo "[coder] $*"; }
 # Run a command with a time limit, and end it early when the free allowance is used up (OpenCode then waits silently for
-# hours) or when it has printed nothing for CODER_QUIET seconds. Exit codes: 75 = allowance used up, 124 = too slow or silent.
+# hours) or when it has printed nothing for CODER_QUIET seconds. Exit codes: 75 = allowance used up, 124 = too slow or silent,
+# 76 = too many requests just now.
 halt() { kill -TERM -- "-$1" 2>/dev/null; sleep 2; kill -KILL -- "-$1" 2>/dev/null; wait "$1" 2>/dev/null; }      # OpenCode ignores TERM
 watched() {
   local secs=$1 log pid size=0 last=0 t0 now n; shift
@@ -34,11 +35,16 @@ watched() {
   done
   wait "$pid"; n=$?; tail -c +$((size + 1)) "$log" | grep -vE '^timestamp=.* level='
   if grep -qE 'level=ERROR.*(Free usage limit|usage limit reached)' "$log"; then n=75; fi
+  if [ "$n" -ne 0 ] && tail -5 "$log" | grep -q 'RATE_LIMIT: 429'; then n=76; fi
   rm -f "$log"; return "$n"
 }
 # Sets $why and returns 1 when the work is not finished.
 finished() {
   local out
+  # weaker models often forget to commit good work; with a check command to vouch for it, the launcher does that part
+  if [ -n "$CHECK" ] && [ -n "$(git status --porcelain)" ] && timeout -k 5 400 /bin/bash -c "$CHECK" < /dev/null > /dev/null 2>&1; then
+    git add -A && git commit -q -m "Work by $model, committed by the launcher after its check passed"
+  fi
   if [ -n "$(git status --porcelain)" ]; then why="there are uncommitted changes: $(git status --porcelain | head -5 | tr '\n' ';')"; return 1; fi
   if [ "$(git rev-parse HEAD)" = "$START" ]; then why="nothing was committed"; return 1; fi
   [ -n "$CHECK" ] || return 0
@@ -62,8 +68,8 @@ while read -r engine model secs _; do
   [ "$secs" -lt "$left" ] || secs=$left
   git reset -q --hard "$START" && git clean -qfd
   say "trying $model with $engine (up to ${secs}s)"
-  stop_at=$(( $(date +%s) + secs )); ask=$PROMPT
-  for try in 1 2; do
+  stop_at=$(( $(date +%s) + secs )); ask=$PROMPT; nudged=
+  while :; do
     left=$(( stop_at - $(date +%s) ))
     [ "$left" -gt 30 ] || { rc=124; break; }
     case "$engine" in
@@ -73,9 +79,18 @@ while read -r engine model secs _; do
       dsh) CODER_QUIET=${CODER_QUIET:-600} watched "$left" "$DSH" headless --add-dir "$GITDIR" "$ask"; rc=$? ;;   # its model: cordis.patch.yml
       *) say "unknown engine $engine"; rc=2 ;;
     esac
+    if [ "$rc" -eq 76 ]; then          # free models have per-minute limits: keep the work, wait, carry on
+      say "too many requests for now, waiting ${CODER_PAUSE:-75}s and carrying on"; sleep "${CODER_PAUSE:-75}"
+      ask="$PROMPT
+
+You were interrupted and your work so far is in this folder. Look at 'git status' and 'git diff' first, then finish it."
+      continue
+    fi
     [ "$rc" -eq 0 ] || { say "$model stopped with exit $rc"; break; }
     if finished; then say "finished by $model"; exit 0; fi
     say "not finished: $(head -1 <<<"$why" | cut -c1-200)"; rc=1
+    [ -z "$nudged" ] || break
+    nudged=1
     ask="$PROMPT
 
 A first attempt is already in this folder, but it is not finished: $why
