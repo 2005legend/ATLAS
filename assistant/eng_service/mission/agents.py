@@ -484,11 +484,14 @@ def build_plan(ctx) -> Result:
                   " (Python FastAPI services, a Cloudflare worker in JavaScript, bash scripts, a static HTML dashboard). It has no network."
                   f"\nThe files that matter (use these paths, do not invent others):\n{REPO_MAP}"
                   '\nJSON: {"title": "...", "objective": "complete instructions for the agent, including files to look at first",'
-                  ' "steps": ["..."], "acceptance": ["a command or check that proves it works"], "risks": ["..."]}\n'
+                  ' "steps": ["..."], "acceptance": ["a command or check that proves it works"], "risks": ["..."], "verify": "cd assistant/pa_service &&'
+                  ' /opt/atlas-dev/bin/python -m pytest -q test_app.py"}\n'
+                  "verify is one shell command, run from the repository root, that must succeed when the job is done: normally the tests of the"
+                  " part that changes. Python with the test tools is /opt/atlas-dev/bin/python.\n"
                   "Keep it to one small, reviewable change. Say in the objective to run the tests that exist and to not touch unrelated files.",
                   f"Goal: {ctx.brief.objective}" + (f"\nThe owner sent the last plan back: {note}" if note else ""), contracts.BuildPlan)
     md = out.objective + "\n\n## Steps\n" + "\n".join(f"{i}. {s}" for i, s in enumerate(out.steps, 1)) + "\n\n## Done when\n" + "\n".join(
-        f"- {s}" for s in out.acceptance) + ("\n\n## Risks\n" + "\n".join(f"- {s}" for s in out.risks) if out.risks else "")
+        f"- {s}" for s in out.acceptance) + (f"\n\nAutomatic check: `{out.verify}`" if out.verify else "") + ("\n\n## Risks\n" + "\n".join(f"- {s}" for s in out.risks) if out.risks else "")
 
     def apply(c):
         aid, _ = store.add_artifact(c, ctx.task, "build_plan", out.title, md)

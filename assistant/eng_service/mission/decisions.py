@@ -6,6 +6,9 @@ import json
 from . import agents, store
 from .contracts import Brief, Budget
 
+RULES = ("\n\nPython with the test tools is /opt/atlas-dev/bin/python (for example: /opt/atlas-dev/bin/python -m pytest -q). Think about edge"
+         " cases and test them. Commit your work on the current branch. Never merge or push.")
+
 
 def decide(c, aid: int, approved: bool, by: str, note: str = "") -> dict:
     app = store._app()
@@ -35,10 +38,11 @@ def _build_plan(c, g, a, p, ok, by, note):
     if ok:
         plan = store.handoffs(c, sid, "build_plan")[-1]
         text = (plan["objective"] + "\n\nSteps:\n" + "\n".join(f"- {s}" for s in plan["steps"]) + "\n\nIt is done when:\n"
-                + "\n".join(f"- {s}" for s in plan["acceptance"]) + "\n\nPython with the test tools is /opt/atlas-dev/bin/python (for example: /opt/atlas-dev/bin/python -m pytest -q)."
-                " Think about edge cases and test them. Commit your work on the current branch. Never merge or push.")
+                + "\n".join(f"- {s}" for s in plan["acceptance"]))
+        rules = RULES + (f"\nVERIFY: {plan['verify']}" if plan.get("verify") else "")
+        text = text[:4000 - len(rules)] + rules               # a long plan may lose its tail, never the rules
         store.add_task(c, sid, "build", plan["title"], Brief(
-            objective=text[:4000], expected_output="Committed changes on the job's own branch", tools=["dsh"],
+            objective=text, expected_output="Committed changes on the job's own branch", tools=["dsh"],
             budget=Budget(tool_calls=0, seconds=2700, sources=0), stop_when=["the acceptance checks pass", "time is up"]),
             idem_key=f"build-{n}", max_attempts=1)
         c.execute("UPDATE mc_artifacts SET status='accepted' WHERE id=?", (p["artifact"],))

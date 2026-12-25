@@ -113,6 +113,12 @@ class BuildPlan(_Model):
     steps: list[str] = Field(min_length=1, max_length=12)
     acceptance: list[str] = Field(min_length=1, max_length=10)
     risks: list[str] = Field(default_factory=list, max_length=8)
+    verify: str = Field(default="", max_length=300)          # one command, run in the sandbox; it must exit 0
+
+    @field_validator("verify")
+    @classmethod
+    def _one_line(cls, v: str) -> str:
+        return " ".join(v.split()).strip("`")
 
 
 class PlanBlock(_Model):

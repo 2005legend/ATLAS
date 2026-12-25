@@ -176,6 +176,16 @@ def test_a_change_nobody_can_read_is_not_passed_on_as_reviewed(kit):
     assert kit.pending() == [] and "cannot be reviewed" in kit.tasks(gid, "review_build")[0]["error"] and kit.state(gid) == "failed"
 
 
+def test_a_very_long_plan_never_loses_the_rules(kit):
+    kit.llm.script["build_plan"] = [{"title": "Long", "objective": "x" * 3400, "steps": ["y" * 200] * 6, "acceptance": ["z" * 200], "risks": [],
+                                        "verify": "cd x &&\n pytest -q"}]
+    gid = kit.goal("Something long", kind="build")
+    kit.go()
+    kit.decide(kit.pending()[0]["id"], True)
+    text = kit.sql("SELECT objective FROM tasks WHERE session_id=? AND role='forge'", gid)[0]["objective"]
+    assert len(text) <= 4000 and text.endswith("Never merge or push.\nVERIFY: cd x && pytest -q")
+
+
 def test_failed_build_fails_the_goal_and_can_be_retried_as_a_new_job(kit):
     eng._bridge = FakeBridge()
     gid = kit.goal("Add a version endpoint", kind="build")
