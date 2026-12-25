@@ -16,6 +16,7 @@ import os
 import re
 import secrets
 import sqlite3
+import sys
 import threading
 import time
 from contextlib import contextmanager, suppress
@@ -38,6 +39,7 @@ _lock = threading.Lock()
 _bridge = None  # bridge_client.BridgeClient once startup finds ENG_BRIDGE_URL
 _poller = None  # streaming.Poller while the service is running
 _poller_task = None
+_crew = None  # mission.crew.Crew while the agent team is running (MISSION_ENABLED=1)
 
 
 # ---------- storage ----------
@@ -359,10 +361,14 @@ def startup_sequence(bridge=None):
     import bridge_client
     import executions
     import streaming
+    from mission import ops as mission_ops, schema as mission_schema, store as mission_store
 
     init_db()
     with tx() as c:
         m2_schema.ensure_m2_schema(c)
+        mission_schema.ensure(c)
+        mission_ops.seed(c)
+        mission_store.recover_on_start(c)
 
     if bridge is None and bridge_client.configured():
         try:
@@ -401,15 +407,22 @@ A = [Depends(auth)]
 
 @app.on_event("startup")
 async def _startup() -> None:
-    global _poller_task
+    global _poller_task, _crew
+    from mission import config as mission_config, crew as mission_crew
     poller = startup_sequence()
+    if mission_config.enabled():
+        _crew = mission_crew.Crew.from_env(sys.modules[__name__])
+        _crew.start()
     if poller is not None:
         _poller_task = asyncio.create_task(poller.run_forever())
 
 
 @app.on_event("shutdown")
 async def _shutdown() -> None:
-    global _poller, _poller_task, _bridge
+    global _poller, _poller_task, _bridge, _crew
+    if _crew is not None:
+        _crew.stop()
+        _crew = None
     if _poller is not None:
         _poller.stop()
     if _poller_task is not None:
@@ -840,6 +853,9 @@ def decide_approval(aid: int, body: DecisionIn) -> dict:
             raise HTTPException(404, f"approval {aid} not found")
         if r["state"] != "pending":
             raise HTTPException(409, f"approval {aid} is already {r['state']}")
+        if c.execute("SELECT 1 FROM sqlite_master WHERE name='mc_goals'").fetchone() and c.execute(
+                "SELECT 1 FROM mc_goals WHERE session_id=?", (r["session_id"],)).fetchone():
+            raise HTTPException(409, f"mission approvals are decided at /mission/approvals/{aid}")
         state = "approved" if body.approved else "denied"
         c.execute("UPDATE approvals SET state=?, decided_by=?, decided_at=? WHERE id=?",
                   (state, body.by.strip(), now_iso(), aid))
@@ -893,3 +909,7 @@ async def stream_events(sid: int, after: int = Query(0, ge=0), last_event_id: Op
 from m2_routes import router as _m2_router
 
 app.include_router(_m2_router)
+
+from mission.routes import router as _mission_router
+
+app.include_router(_mission_router)
