@@ -17,7 +17,7 @@ PROJECTS = [{"id": 1, "name": "Sample survey paper", "status": "active", "descri
 def get(path):
     return {"/health": {"ok": True, "open_tasks": len(TASKS)},
             "/agenda": {"now": "sample", "overdue": TASKS[1:2], "today": TASKS[:1], "no_deadline_top": TASKS[2:], "inbox_new": 2, "done_today": 1},
-            "/habits": {"count": 1, "habits": [{"name": "Gym", "schedule": "daily", "streak": 4}]}, "/followups": {"count": 0, "followups": []},
+            "/habits": {"count": 1, "habits": [{"name": "Gym", "schedule": "daily", "streak": 4}]}, "/followups": {"count": 0, "followups": []}, "/calendar": {"connected": False, "count": 0, "events": []},
             "/tasks": {"count": len(TASKS), "tasks": TASKS}, "/reminders": {"count": len(REMINDERS), "reminders": REMINDERS},
             "/projects": {"count": 1, "projects": PROJECTS}, "/inbox": {"count": 0, "items": []}}.get(path.split("?")[0])
 

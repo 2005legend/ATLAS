@@ -16,7 +16,7 @@ class Ambiguous(Exception):
 
 
 class Assistant:
-    READS = {"agenda": "/agenda?days=2", "habits": "/habits", "followups": "/followups"}
+    READS = {"agenda": "/agenda?days=2", "habits": "/habits", "followups": "/followups", "calendar": "/calendar?day=today&days=2"}
 
     def __init__(self, url: str, token: str, transport: httpx.BaseTransport | None = None):
         self.http = httpx.Client(base_url=url, timeout=15, transport=transport,

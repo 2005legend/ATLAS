@@ -128,7 +128,7 @@ class FakePA:
 
     def read(self, what):
         return {"agenda": {"overdue": [], "today": [{"id": 1, "title": "Lab report", "due": "today 18:00"}]},
-                "habits": {"habits": [{"name": "Gym"}]}, "followups": {"followups": []}}[what]
+                "habits": {"habits": [{"name": "Gym"}]}, "followups": {"followups": []}, "calendar": {"connected": False, "events": []}}[what]
 
     def write(self, path, body):
         if self.fail:

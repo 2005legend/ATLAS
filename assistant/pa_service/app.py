@@ -918,6 +918,25 @@ def agenda(days: int = Query(7, ge=1, le=31)) -> dict:
             "no_deadline_top": undated[:5], "inbox_new": new_inbox, "done_today": done_today}
 
 
+# ---------- Google Calendar (read-only, private iCal address in a file) ----------
+@app.get("/calendar", dependencies=A)
+def calendar(day: str = Query("today", max_length=60), days: int = Query(1, ge=1, le=31)) -> dict:
+    """Events from `day` ("today", "tomorrow", "Friday") for `days` days. `connected` is false until the address is saved."""
+    import calendar_ics
+    first = today_local()
+    if day.strip().lower() != "today":
+        try:
+            first = parse_when(day)[0].astimezone(TZ).date()
+        except ValueError as e:
+            raise HTTPException(422, str(e))
+    try:
+        found = [e for u in calendar_ics.urls(Path(os.environ.get("PA_CALENDAR_FILE", ROOT / "calendar-urls")))
+                 for e in calendar_ics.events(calendar_ics.download(u), first, first + timedelta(days=days - 1), TZ)]
+    except calendar_ics.NotReady as e:
+        return {"connected": False, "note": str(e), "count": 0, "events": []}
+    return {"connected": True, "from": f"{first:%a %d %b %Y}", "days": days, "count": len(found), "events": found}
+
+
 # ---------- projects ----------
 class ProjectIn(BaseModel):
     name: str = Field(min_length=1, max_length=100)

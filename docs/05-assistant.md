@@ -125,3 +125,10 @@ Set `PA_URL` in `laptop/dashboard/server.py` (or the environment) to `http://VM1
 `laptop/dashboard.ps1`. It opens `http://127.0.0.1:8765` with tasks, habits, spending, reminders, the inbox and
 the health of every component. The local server keeps the token out of the browser, only forwards an allow-list
 of API calls, and refuses requests from other websites.
+
+## Google Calendar (optional, read-only)
+
+On a computer: calendar.google.com, Settings, pick your calendar on the left, "Integrate calendar", copy **Secret address in iCal format**. It works like a
+password. Save it on VM 1, one address per line: `(umask 077; echo 'ADDRESS' > /data/pa/calendar-urls)`. No restart needed; new events can take a while to
+show up because Google refreshes the address in its own time. To cut access, press "Reset" next to the address and delete the file.
+The bot reads events (`calendar_events`) and sends tap-to-add links (`calendar_add_link`); it cannot change your calendar.
