@@ -1,7 +1,7 @@
 """Tests for the personal-assistant service. Run: PA_ROOT=<tmp dir with a token file> python -m pytest -q"""
 import os
 import tempfile
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 _tmp = Path(tempfile.mkdtemp())
@@ -508,3 +508,74 @@ def test_agenda_buckets(client):
     if pa.now_local().hour < 23:  # 'today 23:00' is still in the future
         assert "Due today task" in titles_today
     assert "Due in 3 days" in titles_soon
+
+
+# ---------- overdue stats ----------
+@pytest.fixture
+def inserted_task_ids():
+    ids = []
+    yield ids
+    with pa.db() as c:
+        for tid in ids:
+            c.execute("DELETE FROM tasks WHERE id=?", (tid,))
+
+
+def _insert_task(title, due_at, status="open", has_time=1):
+    with pa.db() as c:
+        cur = c.execute(
+            "INSERT INTO tasks (title, due_at, due_has_time, status, created_at, updated_at) VALUES (?,?,?,?,?,?)",
+            (title, pa.to_utc_iso(due_at), int(has_time), status, pa.now_iso(), pa.now_iso()))
+        return cur.lastrowid
+
+
+def test_overdue_endpoint_requires_auth(client):
+    assert client.get("/stats/overdue").status_code == 401
+
+
+def test_overdue_counts_and_order(client, inserted_task_ids):
+    base = pa.now_local().replace(hour=10, minute=0, second=0, microsecond=0)
+    older = _insert_task("Overdue 5 days", base - timedelta(days=5))
+    newer = _insert_task("Overdue 2 days", base - timedelta(days=2))
+    inserted_task_ids += [older, newer]
+    r = client.get("/stats/overdue", headers=H)
+    assert r.status_code == 200
+    data = r.json()
+    assert data["count"] == 2
+    assert [t["id"] for t in data["tasks"]] == [older, newer]
+    assert [t["days_overdue"] for t in data["tasks"]] == [5, 2]
+
+
+def test_midnight_boundary(client, inserted_task_ids, monkeypatch):
+    today = pa.today_local()
+    due_utc = datetime.combine(today, datetime.min.time(), timezone.utc)
+    tid = _insert_task("Midnight boundary", due_utc)
+    inserted_task_ids.append(tid)
+    same_day = client.get("/stats/overdue", headers=H).json()
+    assert all(t["id"] != tid for t in same_day["tasks"])
+    real_now = pa.now_local()
+    monkeypatch.setattr(pa, "now_local", lambda: real_now + timedelta(days=1))
+    next_day = client.get("/stats/overdue", headers=H).json()
+    match = [t for t in next_day["tasks"] if t["id"] == tid]
+    assert match and match[0]["days_overdue"] == 1
+
+
+def test_overdue_excludes_done_or_cancelled(client, inserted_task_ids):
+    base = pa.now_local().replace(hour=10, minute=0, second=0, microsecond=0) - timedelta(days=3)
+    done = _insert_task("Done overdue", base, status="done")
+    cancelled = _insert_task("Cancelled overdue", base, status="cancelled")
+    inserted_task_ids += [done, cancelled]
+    tasks = client.get("/stats/overdue", headers=H).json()["tasks"]
+    ids = {t["id"] for t in tasks}
+    assert done not in ids and cancelled not in ids
+
+
+def test_overdue_response_shape(client, inserted_task_ids):
+    base = pa.now_local().replace(hour=10, minute=0, second=0, microsecond=0) - timedelta(days=1)
+    tid = _insert_task("Shape check", base)
+    inserted_task_ids.append(tid)
+    data = client.get("/stats/overdue", headers=H).json()
+    assert set(data.keys()) == {"count", "tasks"}
+    assert isinstance(data["count"], int)
+    for task in data["tasks"]:
+        assert set(task.keys()) == {"id", "title", "days_overdue"}
+        assert isinstance(task["days_overdue"], int)

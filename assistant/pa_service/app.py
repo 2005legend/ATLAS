@@ -18,7 +18,7 @@ import urllib.error
 import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Literal, Optional
+from typing import List, Literal, Optional
 from zoneinfo import ZoneInfo
 
 import dateparser
@@ -332,6 +332,35 @@ def list_tasks(status: Literal["open", "done", "cancelled", "all"] = "open", cat
     with db() as c:
         rows = c.execute(sql, args).fetchall()
     return {"count": len(rows), "tasks": [task_out(r) for r in rows]}
+
+
+class OverdueTask(BaseModel):
+    id: int
+    title: str
+    days_overdue: int
+
+
+class OverdueStats(BaseModel):
+    count: int
+    tasks: List[OverdueTask]
+
+
+@app.get("/stats/overdue", dependencies=A)
+def overdue_stats() -> OverdueStats:
+    """Open tasks whose due date (local, ignoring time) is before today, most overdue first."""
+    today = today_local()
+    with db() as c:
+        rows = c.execute("SELECT id, title, due_at FROM tasks WHERE status='open' AND due_at IS NOT NULL").fetchall()
+    tasks = []
+    for r in rows:
+        due = from_iso(r["due_at"])
+        if due is None:
+            continue
+        due_date = due.astimezone(TZ).date()
+        if due_date < today:
+            tasks.append(OverdueTask(id=r["id"], title=r["title"], days_overdue=(today - due_date).days))
+    tasks.sort(key=lambda t: (-t.days_overdue, t.id))
+    return OverdueStats(count=len(tasks), tasks=tasks)
 
 
 class TaskPatch(BaseModel):
