@@ -1,7 +1,7 @@
 """Tests for the personal-assistant service. Run: PA_ROOT=<tmp dir with a token file> python -m pytest -q"""
 import os
 import tempfile
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from pathlib import Path
 
 _tmp = Path(tempfile.mkdtemp())
@@ -546,12 +546,12 @@ def test_overdue_counts_and_order(client, inserted_task_ids):
 
 
 def test_midnight_boundary(client, inserted_task_ids, monkeypatch):
-    today = pa.today_local()
-    due_utc = datetime.combine(today, datetime.min.time(), timezone.utc)
-    tid = _insert_task("Midnight boundary", due_utc)
-    inserted_task_ids.append(tid)
-    same_day = client.get("/stats/overdue", headers=H).json()
-    assert all(t["id"] != tid for t in same_day["tasks"])
+    midnight = pa.now_local().replace(hour=0, minute=0, second=0, microsecond=0)      # local midnight, not UTC
+    tid = _insert_task("Midnight boundary", midnight)
+    before = _insert_task("Just before midnight", midnight - timedelta(minutes=1))
+    inserted_task_ids += [tid, before]
+    same_day = {t["id"]: t["days_overdue"] for t in client.get("/stats/overdue", headers=H).json()["tasks"]}
+    assert tid not in same_day and same_day[before] == 1
     real_now = pa.now_local()
     monkeypatch.setattr(pa, "now_local", lambda: real_now + timedelta(days=1))
     next_day = client.get("/stats/overdue", headers=H).json()

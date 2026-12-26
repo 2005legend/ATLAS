@@ -71,6 +71,12 @@ def task_list(status: Literal["open", "done", "cancelled", "all"] = "open", cate
                                          "due_within_days": due_within_days, "q": search, "project": project})
 
 
+@mcp.tool()
+def tasks_overdue() -> dict:
+    """Open tasks from before today with days_overdue, most overdue first. Use for "how late am I", "what's overdue and by how long"."""
+    return _call("GET", "/stats/overdue")
+
+
 # ---------- follow-ups ----------
 @mcp.tool()
 def followup_add(person: str, about: str, when: str = "in 3 days", channel: str = "") -> dict:
