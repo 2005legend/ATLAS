@@ -53,7 +53,7 @@ try {
         $serve = Start-Process $ts -ArgumentList 'serve --http=8766 http://127.0.0.1:8766' -NoNewWindow -PassThru
         $started += $serve
         $name = (& $ts status --json | ConvertFrom-Json).Self.DNSName.TrimEnd('.')
-        Write-Host "On your phone (Tailscale on): http://${name}:8766/mission"
+        Write-Host "On your phone (Tailscale on): http://$($name.Split('.')[0]):8766/mission"      # the short name: Chrome turns full names into https, which fails here
         while (-not $server.HasExited -and -not $serve.HasExited) {      # the tunnel drops when VM 1 pauses or the laptop sleeps
             Start-Sleep -Seconds 5
             if ($tunnel.HasExited) { $tunnel = Start-Process ssh -ArgumentList $tunnelArgs -NoNewWindow -PassThru; $started += $tunnel; Start-Sleep -Seconds 10 }

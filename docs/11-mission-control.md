@@ -86,7 +86,8 @@ long search queries that found nothing, a source that refused, uncited drafts, a
 
 ## On your phone (optional)
 
-Install Tailscale on the phone, sign in with the laptop's account, then run `.\mission.ps1 -Phone` on the laptop and open the address it prints. It uses
+Install Tailscale on the phone, sign in with the laptop's account, then run `.\mission.ps1 -Phone` on the laptop and open the address it prints (the short name; Chrome
+switches the full `.ts.net` name to https and fails with ERR_SSL_PROTOCOL_ERROR). It uses
 `tailscale serve`, so it is reachable only inside your private network, never from the internet, and only while the laptop is on and that window is open.
 The dashboard answers only devices that Tailscale lists as your own Android or iOS phones: VM 1 and VM 2 share your account, and code running there must not be
 able to press Approve. Tests: `python -m pytest laptop/dashboard/test_server.py`.
