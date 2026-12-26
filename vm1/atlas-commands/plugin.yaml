@@ -1,0 +1,7 @@
+name: atlas-commands
+label: ATLAS commands
+kind: standalone
+version: 1.0.0
+author: ATLAS
+description: Slash commands for the agent team and the personal assistant (/team, /research, /todo, /remind ...). No model decides anything.
+requires_hermes: ">=0.23.0"

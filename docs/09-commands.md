@@ -339,6 +339,19 @@ curl -s -X POST 127.0.0.1:8100/tasks -H "Authorization: Bearer $T" -H 'Content-T
   -d '{"title":"Renew library card","due":"by Friday","category":"personal"}'
 ```
 
+## Slash commands (plugin `vm1/atlas-commands`)
+
+They go straight to the services, without asking a model, and also work while the bot is busy. `/atlas` lists them with examples.
+
+| Command | What happens |
+|---|---|
+| `/team`, `/research`, `/quick`, `/deep`, `/compare`, `/write`, `/build`, `/dayplan` | starts a goal for the agent team |
+| `/goals [12]`, `/result 12`, `/pausegoal`, `/resumegoal`, `/cancelgoal 12` | follow, read and control goals |
+| `/today`, `/todo [essay by Friday]`, `/done 7`, `/remind [tomorrow 6pm to call Dad]`, `/note`, `/spent [120 food lunch]`, `/apps [munich]` | personal assistant |
+
+Install on VM 1: copy the folder to `/data/hermes/plugins/`, run `hermes plugins enable atlas-commands`, list the names under
+`platforms.telegram.extra.command_menu.priority` so they come first in Telegram's menu, and restart the gateway.
+
 ## Agent team (after docs/11 is set up)
 
 | Say in Telegram | What happens |
