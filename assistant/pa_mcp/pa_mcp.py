@@ -103,7 +103,7 @@ def followup_done(followup_id: int, cancelled: bool = False) -> dict:
 @mcp.tool()
 def application_add(company: str, role: str = "", status: str = "applied", link: str = "", contact: str = "",
                     notes: str = "", applied_on: str | None = None) -> dict:
-    """Add a job/internship application ("Add this Amazon role to my application tracker").
+    """Add a university, job or internship application ("Add this Amazon role to my application tracker"). For a university: company = its name, role = the programme.
     status: saved (want to apply), applied, interview, offer, rejected, withdrawn. applied_on: today/yesterday/YYYY-MM-DD."""
     return _call("POST", "/applications", {"company": company, "role": role, "status": status, "link": link,
                                            "contact": contact, "notes": notes, "applied_on": applied_on})
@@ -112,7 +112,7 @@ def application_add(company: str, role: str = "", status: str = "applied", link:
 @mcp.tool()
 def application_update(company_or_id: str, status: str | None = None, next_step: str | None = None,
                        next_when: str | None = None, contact: str | None = None, notes: str | None = None) -> dict:
-    """Update an application (by company, "company role" or id). next_step + next_when ("Thursday 3pm")
+    """Update a university or job application (by name, "name role" or id), e.g. a university's deadline. next_step + next_when ("Thursday 3pm")
     schedules reminders the evening before and 1 h before; rejected/withdrawn/offer cancels them."""
     return _call("PATCH", f"/applications/{urllib.parse.quote(str(company_or_id), safe='')}",
                  {k: v for k, v in {"status": status, "next_step": next_step, "next_when": next_when,
@@ -121,7 +121,8 @@ def application_update(company_or_id: str, status: str | None = None, next_step:
 
 @mcp.tool()
 def application_list(status: str | None = None, include_closed: bool = False) -> dict:
-    """The application tracker: active applications (or one status), with next steps and counts by status."""
+    """The application tracker: universities, jobs and internships the user is applying to or wants to (status saved), with next steps and
+    counts. Use for "which universities am I tracking", "my applications", "what is left to apply"."""
     return _call("GET", "/applications", query={"status": status, "active_only": not include_closed})
 
 
